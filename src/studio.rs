@@ -1,7 +1,7 @@
 use crate::bridge::{BridgeView, GuiAction, GuiBridge};
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, RichText, ScrollArea, Stroke, Vec2};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
+use std::collections::{hash_map::DefaultHasher, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -38,8 +38,12 @@ impl ArtifactKind {
 
 #[derive(Debug, Clone)]
 pub enum ArtifactSource {
-    LiveSwarm { origin: String },
-    HistoryRun { run_id: String },
+    LiveSwarm {
+        origin: String,
+    },
+    HistoryRun {
+        run_id: String,
+    },
     WorkspaceFile {
         path: PathBuf,
         modified: Option<SystemTime>,
@@ -176,6 +180,8 @@ struct JsonTreeNode {
 pub struct StudioState {
     pub filter: StudioFilter,
     pub selected_id: Option<String>,
+    pub show_gallery_sidebar: bool,
+    pub show_launcher_drawer: bool,
     pub watch_dir_input: String,
     pub prompt_subject: String,
     pub prompt_kind: StudioPromptKind,
@@ -204,6 +210,8 @@ impl Default for StudioState {
         Self {
             filter: StudioFilter::All,
             selected_id: Some("sample:mermaid_arch".to_string()),
+            show_gallery_sidebar: true,
+            show_launcher_drawer: false,
             watch_dir_input: "outputs".to_string(),
             prompt_subject: "Rust並列AIエージェントのタスク分割ツリーと2層ガードレール".to_string(),
             prompt_kind: StudioPromptKind::MermaidTree,
@@ -233,7 +241,7 @@ pub fn count_available_artifacts(view: &BridgeView, state: &StudioState) -> usiz
     collect_live_and_history_artifacts(view).len() + state.file_artifacts.len()
 }
 
-/// 中央ペイン「AI 出力スタジオ」タブのメイン描画エントリ
+/// 中央ペイン「AI 出力スタジオ」タブのメイン描画エントリ（大画面キャンバス優先構成）
 pub fn render_output_studio_tab(
     ui: &mut egui::Ui,
     view: &BridgeView,
@@ -270,84 +278,260 @@ pub fn render_output_studio_tab(
         state.selected_id = all_artifacts.first().map(|a| a.id.clone());
     }
 
-    // 1. 上部：AI ビジュアル生成ランチャー（Quick単一ロールでタイムアウトしにくい構成）
-    render_prompt_launcher_card(ui, state, bridge);
-    ui.add_space(8.0);
+    let selected = state
+        .selected_id
+        .as_ref()
+        .and_then(|id| all_artifacts.iter().find(|a| &a.id == id))
+        .cloned();
 
-    if let Some((msg, is_err)) = state.notice.clone() {
-        let (bg, border) = if is_err {
-            (
-                Color32::from_rgba_unmultiplied(115, 28, 32, 220),
-                Color32::from_rgb(238, 95, 95),
-            )
-        } else {
-            (
-                Color32::from_rgba_unmultiplied(22, 82, 52, 220),
-                Color32::from_rgb(85, 210, 140),
-            )
-        };
-        egui::Frame::none()
-            .fill(bg)
-            .stroke(Stroke::new(1.0_f32, border))
-            .rounding(egui::Rounding::same(8.0_f32))
-            .inner_margin(egui::Margin::symmetric(12.0_f32, 6.0_f32))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(msg).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("閉じる").clicked() {
-                            state.notice = None;
-                        }
-                    });
-                });
-            });
-        ui.add_space(6.0);
-    }
-
-    // 2. 下段：左＝生成物ギャラリー＆監視フォルダ、右＝インタラクティブ描画ステージ
-    egui::SidePanel::left("studio_artifact_list_panel")
-        .resizable(true)
-        .default_width(270.0)
-        .min_width(220.0)
-        .max_width(400.0)
+    // 1. 上部：1行スリムツールバー（＋開いている場合のみ AI 生成ランチャードロワー）
+    egui::TopBottomPanel::top("studio_compact_top_bar")
         .frame(egui::Frame::none())
         .show_inside(ui, |ui| {
-            render_artifact_gallery_sidebar(ui, &ws_root, view, state, &all_artifacts);
+            render_studio_top_toolbar(ui, &ws_root, view, state, &all_artifacts, selected.as_ref());
+
+            if state.show_launcher_drawer {
+                ui.add_space(6.0);
+                render_prompt_launcher_card(ui, state, bridge);
+            }
+
+            if let Some((msg, is_err)) = state.notice.clone() {
+                ui.add_space(6.0);
+                let (bg, border) = if is_err {
+                    (
+                        Color32::from_rgba_unmultiplied(115, 28, 32, 220),
+                        Color32::from_rgb(238, 95, 95),
+                    )
+                } else {
+                    (
+                        Color32::from_rgba_unmultiplied(22, 82, 52, 220),
+                        Color32::from_rgb(85, 210, 140),
+                    )
+                };
+                egui::Frame::none()
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0_f32, border))
+                    .rounding(egui::Rounding::same(6.0_f32))
+                    .inner_margin(egui::Margin::symmetric(10.0_f32, 5.0_f32))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(msg).strong());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("閉じる").clicked() {
+                                        state.notice = None;
+                                    }
+                                },
+                            );
+                        });
+                    });
+            }
+            ui.add_space(6.0);
         });
 
+    // 2. 左サイドバー：ギャラリー一覧（開閉トグル可能）
+    if state.show_gallery_sidebar {
+        egui::SidePanel::left("studio_artifact_list_panel")
+            .resizable(true)
+            .default_width(240.0)
+            .min_width(195.0)
+            .max_width(370.0)
+            .frame(egui::Frame::none())
+            .show_inside(ui, |ui| {
+                render_artifact_gallery_sidebar(ui, &ws_root, view, state, &all_artifacts);
+            });
+    }
+
+    // 3. 右サイドバー：ソース確認 / ライブ編集パネル（横分割にしてキャンバスの縦幅を維持）
+    if let Some(ref artifact) = selected {
+        if state.show_source_drawer && artifact.kind != ArtifactKind::RasterImage {
+            egui::SidePanel::right("studio_source_side_panel")
+                .resizable(true)
+                .default_width(360.0)
+                .min_width(260.0)
+                .max_width(620.0)
+                .frame(egui::Frame::none())
+                .show_inside(ui, |ui| {
+                    render_source_editor_panel(ui, state, artifact);
+                });
+        }
+    }
+
+    // 4. 中央：フルサイズ描画キャンバス
     egui::CentralPanel::default()
         .frame(egui::Frame::none())
         .show_inside(ui, |ui| {
-            let selected = state
-                .selected_id
-                .as_ref()
-                .and_then(|id| all_artifacts.iter().find(|a| &a.id == id))
-                .cloned();
+            let avail = ui.available_size();
+            let canvas_size = Vec2::new(avail.x.max(240.0_f32), avail.y.max(220.0_f32));
 
             if let Some(artifact) = selected {
-                render_artifact_stage(ui, &ws_root, view, state, &artifact);
+                match artifact.kind {
+                    ArtifactKind::TreeGraph => {
+                        render_tree_graph_canvas(ui, canvas_size, state, &artifact)
+                    }
+                    ArtifactKind::VectorSvg => {
+                        render_svg_canvas(ui, canvas_size, state, &artifact.content)
+                    }
+                    ArtifactKind::RasterImage => {
+                        render_raster_image_canvas(ui, canvas_size, state, &artifact)
+                    }
+                    ArtifactKind::DataChart => {
+                        render_data_chart_canvas(ui, canvas_size, &artifact.content)
+                    }
+                }
             } else {
                 studio_card(ui, |ui| {
-                    ui.label("左の一覧から表示するツリー・グラフまたはイラストを選択してください。");
+                    ui.label("表示するツリー・グラフまたはイラストを選択してください。");
                 });
             }
         });
 }
 
 // ============================================================================
-// 上部ランチャー & 左ギャラリーサイドバー
+// スリムツールバー・生成ランチャー・ギャラリー・横分割ソースエディタ
 // ============================================================================
 
-fn render_prompt_launcher_card(
+fn render_studio_top_toolbar(
     ui: &mut egui::Ui,
+    ws_root: &Path,
+    view: &BridgeView,
     state: &mut StudioState,
-    bridge: &GuiBridge,
+    all_artifacts: &[StudioArtifact],
+    selected: Option<&StudioArtifact>,
 ) {
     studio_card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+
+            if mini_tab(
+                ui,
+                state.show_gallery_sidebar,
+                &format!("ギャラリー ({})", all_artifacts.len()),
+                Color32::from_rgb(70, 155, 245),
+            ) {
+                state.show_gallery_sidebar = !state.show_gallery_sidebar;
+            }
+
+            // ギャラリーを閉じていても即座に切り替えられるクイック選択コンボ
+            let current_title = selected
+                .map(|a| format!("[{}] {}", a.kind.badge_label(), a.title))
+                .unwrap_or_else(|| "選択なし".to_string());
+            let current_short: String = current_title.chars().take(30).collect();
+            ui.push_id("studio_quick_select_combo", |ui| {
+                egui::ComboBox::from_label("")
+                    .selected_text(current_short)
+                    .width(215.0)
+                    .show_ui(ui, |ui| {
+                        for art in all_artifacts {
+                            let is_sel = state.selected_id.as_deref() == Some(art.id.as_str());
+                            let label = format!(
+                                "[{}] {} ({})",
+                                art.kind.badge_label(),
+                                art.title,
+                                art.source.short_label()
+                            );
+                            if ui.selectable_label(is_sel, label).clicked() {
+                                state.selected_id = Some(art.id.clone());
+                                state.canvas_zoom = 1.0_f32;
+                                state.canvas_pan = Vec2::ZERO;
+                            }
+                        }
+                    });
+            });
+
+            if mini_tab(
+                ui,
+                state.show_launcher_drawer,
+                "＋ AI新規生成",
+                Color32::from_rgb(185, 125, 250),
+            ) {
+                state.show_launcher_drawer = !state.show_launcher_drawer;
+            }
+
+            ui.separator();
+
+            if ui.small_button("－").clicked() {
+                state.canvas_zoom = (state.canvas_zoom - 0.15_f32).clamp(0.25_f32, 4.0_f32);
+            }
+            if ui
+                .small_button(format!("{:.0}%", state.canvas_zoom * 100.0_f32))
+                .on_hover_text("クリックで 100% & 中央位置にリセット")
+                .clicked()
+            {
+                state.canvas_zoom = 1.0_f32;
+                state.canvas_pan = Vec2::ZERO;
+            }
+            if ui.small_button("＋").clicked() {
+                state.canvas_zoom = (state.canvas_zoom + 0.15_f32).clamp(0.25_f32, 4.0_f32);
+            }
+            if ui.small_button("フィット").clicked() {
+                state.canvas_zoom = 1.0_f32;
+                state.canvas_pan = Vec2::ZERO;
+            }
+
+            if let Some(artifact) = selected {
+                if artifact.kind == ArtifactKind::TreeGraph {
+                    ui.separator();
+                    let is_td = state.graph_orientation == GraphOrientation::TopDown;
+                    if mini_tab(ui, is_td, "縦 (TD)", Color32::from_rgb(70, 155, 245)) {
+                        state.graph_orientation = GraphOrientation::TopDown;
+                        state.cached_graph = None;
+                    }
+                    if mini_tab(ui, !is_td, "横 (LR)", Color32::from_rgb(70, 155, 245)) {
+                        state.graph_orientation = GraphOrientation::LeftRight;
+                        state.cached_graph = None;
+                    }
+                    if ui
+                        .small_button("再整列")
+                        .on_hover_text("ドラッグ移動したノード位置を初期ツリー配置に戻します")
+                        .clicked()
+                    {
+                        state.cached_graph = None;
+                        state.canvas_pan = Vec2::ZERO;
+                    }
+                }
+
+                if matches!(
+                    artifact.kind,
+                    ArtifactKind::RasterImage | ArtifactKind::VectorSvg
+                ) {
+                    ui.separator();
+                    ui.checkbox(&mut state.show_checkerboard, "背景格子");
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if artifact.kind != ArtifactKind::RasterImage {
+                        if mini_tab(
+                            ui,
+                            state.show_source_drawer,
+                            "ソース編集",
+                            Color32::from_rgb(95, 190, 245),
+                        ) {
+                            state.show_source_drawer = !state.show_source_drawer;
+                        }
+                        if !matches!(artifact.source, ArtifactSource::WorkspaceFile { .. })
+                            && ui
+                                .small_button("outputs/ 保存")
+                                .on_hover_text("ワークスペースの outputs/ フォルダへ保存します")
+                                .clicked()
+                        {
+                            save_text_artifact_to_outputs(ws_root, view, state, artifact);
+                        }
+                    }
+                });
+            }
+        });
+    });
+}
+
+fn render_prompt_launcher_card(ui: &mut egui::Ui, state: &mut StudioState, bridge: &GuiBridge) {
+    studio_card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new("AI ビジュアル生成ランチャー:").strong());
+            ui.label(RichText::new("AI ビジュアル生成:").strong());
 
             if mini_tab(
                 ui,
@@ -379,12 +563,18 @@ fn render_prompt_launcher_card(
                 state.prompt_subject =
                     "マンデルブロ集合の鮮やかなカラーグラデーション画像 (800x520)".to_string();
             }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("▲ 閉じる").clicked() {
+                    state.show_launcher_drawer = false;
+                }
+            });
         });
 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label("テーマ:");
-            let desired_w = (ui.available_width() - 180.0_f32).max(180.0_f32);
+            let desired_w = (ui.available_width() - 175.0_f32).max(160.0_f32);
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut state.prompt_subject)
                     .desired_width(desired_w)
@@ -403,6 +593,7 @@ fn render_prompt_launcher_card(
                 && can_send
             {
                 dispatch_visual_prompt(state, bridge);
+                state.show_launcher_drawer = false;
             }
         });
     });
@@ -424,7 +615,7 @@ fn dispatch_visual_prompt(state: &mut StudioState, bridge: &GuiBridge) {
                 instruction,
             });
             state.notice = Some((
-                "GraphArchitect ロールを投入しました。応答が届くと自動でツリー描画されます。"
+                "GraphArchitect ロールを投入しました。応答が届くと自動でキャンバスへ描画されます。"
                     .to_string(),
                 false,
             ));
@@ -447,7 +638,6 @@ fn dispatch_visual_prompt(state: &mut StudioState, bridge: &GuiBridge) {
         }
         StudioPromptKind::RustPngArt => {
             let slug = unix_timestamp_secs() % 100_000;
-            // Coordinator 分割タイムアウトを避けるため、単一専門ロール (ArtGenerator) へ直接投入
             let instruction = format!(
                 "テーマ「{theme}」のカラー画像（800x520 ピクセル、バイナリ PPM P6 形式）を生成する外部クレート不要の純 Rust プログラムを `examples/art_gen`（`Cargo.toml` と `src/main.rs`）に作成し、`cargo run --release --manifest-path examples/art_gen/Cargo.toml` を実行してワークスペース内の `outputs/ai_art_{slug}.ppm`（`outputs` フォルダも `std::fs::create_dir_all(\"outputs\")` で自動作成）へ書き出してください。"
             );
@@ -457,7 +647,7 @@ fn dispatch_visual_prompt(state: &mut StudioState, bridge: &GuiBridge) {
             });
             state.notice = Some((
                 format!(
-                    "ArtGenerator ロールを投入しました。Tier-2 承認後に `outputs/ai_art_{slug}.ppm` が生成されると自動でプレビュー表示されます。"
+                    "ArtGenerator ロールを投入しました。Tier-2 承認後に `outputs/ai_art_{slug}.ppm` が生成されると自動表示されます。"
                 ),
                 false,
             ));
@@ -474,49 +664,54 @@ fn render_artifact_gallery_sidebar(
 ) {
     studio_card(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("画像 / グラフ監視フォルダ").strong());
-        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let w = (ui.available_width() - 68.0_f32).max(90.0_f32);
+            ui.label(RichText::new("監視フォルダ").small().strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("隠す").clicked() {
+                    state.show_gallery_sidebar = false;
+                }
+            });
+        });
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 56.0_f32).max(80.0_f32);
             ui.add(
                 egui::TextEdit::singleline(&mut state.watch_dir_input)
                     .desired_width(w)
-                    .hint_text("outputs または外部画像フォルダ..."),
+                    .hint_text("outputs..."),
             )
-            .on_hover_text(
-                "ワークスペースからの相対パス（既定: outputs）または ComfyUI 等の画像出力先フルパスを指定できます",
-            );
-            if ui.button("更新").clicked() {
+            .on_hover_text("相対パス（既定: outputs）または外部画像出力フォルダの絶対パス");
+            if ui.small_button("更新").clicked() {
                 maybe_rescan_workspace_files(ws_root, view, state, true);
             }
         });
 
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         let accent = Color32::from_rgb(70, 155, 245);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-            if mini_tab(ui, state.filter == StudioFilter::All, "全て", accent) {
+            if mini_tab(ui, state.filter == StudioFilter::All, "全", accent) {
                 state.filter = StudioFilter::All;
             }
-            if mini_tab(ui, state.filter == StudioFilter::Graphs, "ツリー/図", accent) {
+            if mini_tab(ui, state.filter == StudioFilter::Graphs, "図/木", accent) {
                 state.filter = StudioFilter::Graphs;
             }
             if mini_tab(
                 ui,
                 state.filter == StudioFilter::Illustrations,
-                "イラスト",
+                "画像/SVG",
                 accent,
             ) {
                 state.filter = StudioFilter::Illustrations;
             }
-            if mini_tab(ui, state.filter == StudioFilter::Charts, "チャート", accent) {
+            if mini_tab(ui, state.filter == StudioFilter::Charts, "統計", accent) {
                 state.filter = StudioFilter::Charts;
             }
         });
 
-        ui.add_space(8.0);
-        ui.separator();
         ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
 
         ui.push_id("studio_gallery_scroll", |ui| {
             ScrollArea::vertical()
@@ -539,16 +734,16 @@ fn render_artifact_gallery_sidebar(
                             Color32::from_rgb(32, 38, 49)
                         };
                         let border = if is_sel {
-                            Stroke::new(1.8_f32, badge_col)
+                            Stroke::new(1.6_f32, badge_col)
                         } else {
-                            Stroke::new(1.0_f32, Color32::from_rgb(56, 68, 88))
+                            Stroke::new(1.0_f32, Color32::from_rgb(54, 66, 84))
                         };
 
                         let card_resp = egui::Frame::none()
                             .fill(bg)
                             .stroke(border)
-                            .rounding(egui::Rounding::same(7.0_f32))
-                            .inner_margin(egui::Margin::symmetric(10.0_f32, 8.0_f32))
+                            .rounding(egui::Rounding::same(6.0_f32))
+                            .inner_margin(egui::Margin::symmetric(8.0_f32, 6.0_f32))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
@@ -564,14 +759,13 @@ fn render_artifact_gallery_sidebar(
                                             ui.label(
                                                 RichText::new(art.source.short_label())
                                                     .small()
-                                                    .color(Color32::from_rgb(155, 168, 188)),
+                                                    .color(Color32::from_rgb(150, 164, 184)),
                                             );
                                         },
                                     );
                                 });
-                                ui.add_space(2.0);
-                                let title_prev: String = art.title.chars().take(34).collect();
-                                ui.label(RichText::new(title_prev).strong());
+                                let title_prev: String = art.title.chars().take(28).collect();
+                                ui.label(RichText::new(title_prev).small().strong());
                             })
                             .response
                             .interact(egui::Sense::click());
@@ -581,10 +775,91 @@ fn render_artifact_gallery_sidebar(
                             state.canvas_zoom = 1.0_f32;
                             state.canvas_pan = Vec2::ZERO;
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(5.0);
                     }
                 });
         });
+    });
+}
+
+fn render_source_editor_panel(
+    ui: &mut egui::Ui,
+    state: &mut StudioState,
+    artifact: &StudioArtifact,
+) {
+    studio_card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ソース表示 / ライブ編集").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("閉じる").clicked() {
+                    state.show_source_drawer = false;
+                }
+            });
+        });
+        ui.add_space(4.0);
+
+        if matches!(artifact.source, ArtifactSource::Scratchpad) {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                for (fmt, label) in [
+                    ("mermaid", "Mermaid"),
+                    ("tree", "Tree"),
+                    ("svg", "SVG"),
+                    ("chart", "Chart"),
+                ] {
+                    if mini_tab(
+                        ui,
+                        state.scratchpad_format == fmt,
+                        label,
+                        Color32::from_rgb(70, 155, 245),
+                    ) {
+                        state.scratchpad_format = fmt.to_string();
+                        state.scratchpad_text = match fmt {
+                            "svg" => sample_svg_source().to_string(),
+                            "tree" => sample_tree_source().to_string(),
+                            "chart" => sample_chart_source().to_string(),
+                            _ => sample_mermaid_source().to_string(),
+                        };
+                        state.cached_graph = None;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut state.scratchpad_text)
+                            .code_editor()
+                            .desired_rows(22)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+        } else {
+            ui.horizontal(|ui| {
+                if ui.button("編集パッドへ複製して書き換える").clicked() {
+                    state.scratchpad_format = artifact.format_hint.clone();
+                    state.scratchpad_text = artifact.content.clone();
+                    state.selected_id = Some("scratchpad:live".to_string());
+                }
+            });
+            ui.add_space(6.0);
+            ui.push_id("artifact_readonly_source", |ui| {
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut preview = artifact.content.clone();
+                        ui.add_enabled(
+                            false,
+                            egui::TextEdit::multiline(&mut preview)
+                                .code_editor()
+                                .desired_rows(22)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+            });
+        }
     });
 }
 
@@ -597,177 +872,6 @@ fn matches_studio_filter(kind: ArtifactKind, filter: StudioFilter) -> bool {
         }
         StudioFilter::Charts => kind == ArtifactKind::DataChart,
     }
-}
-
-// ============================================================================
-// 右側メインキャンバス：ツールバー・ソースドロワー・各種レンダラ呼び出し
-// ============================================================================
-
-fn render_artifact_stage(
-    ui: &mut egui::Ui,
-    ws_root: &Path,
-    view: &BridgeView,
-    state: &mut StudioState,
-    artifact: &StudioArtifact,
-) {
-    studio_card(ui, |ui| {
-        ui.set_width(ui.available_width());
-
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let col = artifact.kind.badge_color();
-            ui.label(
-                RichText::new(format!("[{}]", artifact.kind.badge_label()))
-                    .strong()
-                    .color(col),
-            );
-            ui.label(RichText::new(&artifact.title).strong());
-
-            ui.separator();
-
-            if ui.button("－").clicked() {
-                state.canvas_zoom = (state.canvas_zoom - 0.15_f32).clamp(0.25_f32, 4.0_f32);
-            }
-            if ui
-                .button(format!("{:.0}%", state.canvas_zoom * 100.0_f32))
-                .on_hover_text("クリックで 100% & 中央位置にリセット")
-                .clicked()
-            {
-                state.canvas_zoom = 1.0_f32;
-                state.canvas_pan = Vec2::ZERO;
-            }
-            if ui.button("＋").clicked() {
-                state.canvas_zoom = (state.canvas_zoom + 0.15_f32).clamp(0.25_f32, 4.0_f32);
-            }
-            if ui.button("中央フィット").clicked() {
-                state.canvas_zoom = 1.0_f32;
-                state.canvas_pan = Vec2::ZERO;
-            }
-
-            if artifact.kind == ArtifactKind::TreeGraph {
-                ui.separator();
-                let is_td = state.graph_orientation == GraphOrientation::TopDown;
-                if mini_tab(ui, is_td, "縦ツリー (TD)", Color32::from_rgb(70, 155, 245)) {
-                    state.graph_orientation = GraphOrientation::TopDown;
-                    state.cached_graph = None;
-                }
-                if mini_tab(ui, !is_td, "横ツリー (LR)", Color32::from_rgb(70, 155, 245)) {
-                    state.graph_orientation = GraphOrientation::LeftRight;
-                    state.cached_graph = None;
-                }
-                if ui
-                    .button("再整列")
-                    .on_hover_text("ドラッグ移動したノード位置を自動ツリー配置へ戻します")
-                    .clicked()
-                {
-                    state.cached_graph = None;
-                    state.canvas_pan = Vec2::ZERO;
-                }
-            }
-
-            if matches!(
-                artifact.kind,
-                ArtifactKind::RasterImage | ArtifactKind::VectorSvg
-            ) {
-                ui.separator();
-                ui.checkbox(&mut state.show_checkerboard, "チェッカー背景");
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if artifact.kind != ArtifactKind::RasterImage {
-                    ui.toggle_value(&mut state.show_source_drawer, "ソース表示 / 編集");
-                    if !matches!(artifact.source, ArtifactSource::WorkspaceFile { .. })
-                        && ui
-                            .button("outputs/ に保存")
-                            .on_hover_text("ワークスペースの outputs/ フォルダへファイル保存します")
-                            .clicked()
-                    {
-                        save_text_artifact_to_outputs(ws_root, view, state, artifact);
-                    }
-                }
-            });
-        });
-
-        if state.show_source_drawer && artifact.kind != ArtifactKind::RasterImage {
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            if matches!(artifact.source, ArtifactSource::Scratchpad) {
-                ui.horizontal(|ui| {
-                    ui.label("形式:");
-                    for (fmt, label) in [
-                        ("mermaid", "Mermaid (ツリー/DAG)"),
-                        ("tree", "インデント / JSON ツリー"),
-                        ("svg", "SVG ベクターイラスト"),
-                        ("chart", "データチャート (JSON)"),
-                    ] {
-                        if mini_tab(
-                            ui,
-                            state.scratchpad_format == fmt,
-                            label,
-                            Color32::from_rgb(70, 155, 245),
-                        ) {
-                            state.scratchpad_format = fmt.to_string();
-                            state.scratchpad_text = match fmt {
-                                "svg" => sample_svg_source().to_string(),
-                                "tree" => sample_tree_source().to_string(),
-                                "chart" => sample_chart_source().to_string(),
-                                _ => sample_mermaid_source().to_string(),
-                            };
-                            state.cached_graph = None;
-                        }
-                    }
-                });
-                ui.add_space(4.0);
-                ui.add(
-                    egui::TextEdit::multiline(&mut state.scratchpad_text)
-                        .code_editor()
-                        .desired_rows(6)
-                        .desired_width(f32::INFINITY),
-                );
-            } else {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("抽出ソース (編集パッドへ複製するとリアルタイムに書き換えられます)")
-                            .small()
-                            .color(Color32::GRAY),
-                    );
-                    if ui.button("編集パッドへ複製して編集").clicked() {
-                        state.scratchpad_format = artifact.format_hint.clone();
-                        state.scratchpad_text = artifact.content.clone();
-                        state.selected_id = Some("scratchpad:live".to_string());
-                    }
-                });
-                ui.push_id("artifact_readonly_source", |ui| {
-                    ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
-                        let mut preview = artifact.content.clone();
-                        ui.add_enabled(
-                            false,
-                            egui::TextEdit::multiline(&mut preview)
-                                .code_editor()
-                                .desired_rows(4)
-                                .desired_width(f32::INFINITY),
-                        );
-                    });
-                });
-            }
-        }
-
-        ui.add_space(8.0);
-
-        let avail = ui.available_size();
-        let canvas_size = Vec2::new(avail.x.max(320.0_f32), avail.y.max(300.0_f32));
-
-        match artifact.kind {
-            ArtifactKind::TreeGraph => render_tree_graph_canvas(ui, canvas_size, state, artifact),
-            ArtifactKind::VectorSvg => render_svg_canvas(ui, canvas_size, state, &artifact.content),
-            ArtifactKind::RasterImage => render_raster_image_canvas(ui, canvas_size, state, artifact),
-            ArtifactKind::DataChart => {
-                render_data_chart_canvas(ui, canvas_size, &artifact.content)
-            }
-        }
-    });
 }
 
 // ============================================================================
@@ -834,7 +938,7 @@ fn render_tree_graph_canvas(
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "表示可能なノードが見つかりませんでした（ソース表示から構文を確認できます）",
+            "表示可能なノードが見つかりませんでした（「ソース編集」から構文を確認できます）",
             egui::TextStyle::Body.resolve(ui.style()),
             Color32::GRAY,
         );
@@ -844,11 +948,11 @@ fn render_tree_graph_canvas(
     let zoom = state.canvas_zoom;
     let origin = rect.center() + state.canvas_pan;
 
-    // ノードのドラッグ移動 & 背景パン操作
     if resp.drag_started() {
         if let Some(pointer) = resp.interact_pointer_pos() {
             state.dragging_node_idx = graph.nodes.iter().enumerate().rev().find_map(|(idx, n)| {
-                let screen_rect = Rect::from_center_size(origin + n.pos.to_vec2() * zoom, n.size * zoom);
+                let screen_rect =
+                    Rect::from_center_size(origin + n.pos.to_vec2() * zoom, n.size * zoom);
                 screen_rect.contains(pointer).then_some(idx)
             });
         }
@@ -869,7 +973,6 @@ fn render_tree_graph_canvas(
 
     let is_td = state.graph_orientation == GraphOrientation::TopDown;
 
-    // 1. エッジ（ベジェ曲線＋矢印＋エッジラベル）の描画
     for edge in &graph.edges {
         let (Some(src), Some(dst)) = (graph.nodes.get(edge.from), graph.nodes.get(edge.to)) else {
             continue;
@@ -921,17 +1024,20 @@ fn render_tree_graph_canvas(
 
         if edge.directed && pts.len() >= 2 {
             let prev = pts[pts.len() - 2];
-            draw_arrow_head(&painter, prev, p3, edge_col, (7.5_f32 * zoom).clamp(4.5_f32, 14.0_f32));
+            draw_arrow_head(
+                &painter,
+                prev,
+                p3,
+                edge_col,
+                (7.5_f32 * zoom).clamp(4.5_f32, 14.0_f32),
+            );
         }
 
         if !edge.label.is_empty() {
             let mid = pts[pts.len() / 2];
             let font = egui::FontId::proportional((11.5_f32 * zoom).clamp(9.0_f32, 18.0_f32));
-            let galley = painter.layout_no_wrap(
-                edge.label.clone(),
-                font,
-                Color32::from_rgb(220, 230, 245),
-            );
+            let galley =
+                painter.layout_no_wrap(edge.label.clone(), font, Color32::from_rgb(220, 230, 245));
             let pill = Rect::from_center_size(mid, galley.size() + Vec2::new(10.0_f32, 4.0_f32));
             painter.rect_filled(
                 pill,
@@ -954,7 +1060,6 @@ fn render_tree_graph_canvas(
         }
     }
 
-    // 2. ノード（階層色分け＋形状別描画）
     let palette = [
         Color32::from_rgb(80, 175, 250),
         Color32::from_rgb(95, 210, 150),
@@ -1020,9 +1125,8 @@ fn render_tree_graph_canvas(
         );
     }
 
-    // キャンバス左下の操作ガイドオーバーレイ
     let info = format!(
-        "Nodes: {} | Edges: {}  (ノードをドラッグで個別移動 / 背景ドラッグで視点移動 / ホイールで拡大縮小)",
+        "Nodes: {} | Edges: {}  (ノードドラッグ: 個別移動 / 背景ドラッグ: 視点移動 / ホイール: ズーム)",
         graph.nodes.len(),
         graph.edges.len()
     );
@@ -1036,7 +1140,7 @@ fn render_tree_graph_canvas(
 }
 
 // ============================================================================
-// 2. ラスター画像ビューア (PNG / JPEG / WebP / GIF / BMP / PPM)
+// 2. ラスター画像ビューア (PNG / BMP / PPM / ICO 等)
 // ============================================================================
 
 fn render_raster_image_canvas(
@@ -1110,7 +1214,7 @@ fn render_raster_image_canvas(
     if let Some(cached) = state.texture_cache.get(path) {
         if let Some(tex) = &cached.texture {
             let [w, h] = cached.resolution;
-            let avail = rect.shrink(20.0_f32).size();
+            let avail = rect.shrink(16.0_f32).size();
             let base_scale = (avail.x / w.max(1) as f32)
                 .min(avail.y / h.max(1) as f32)
                 .min(1.0_f32);
@@ -1176,12 +1280,7 @@ struct SvgGradient {
     end_col: Color32,
 }
 
-fn render_svg_canvas(
-    ui: &mut egui::Ui,
-    canvas_size: Vec2,
-    state: &mut StudioState,
-    svg_src: &str,
-) {
+fn render_svg_canvas(ui: &mut egui::Ui, canvas_size: Vec2, state: &mut StudioState, svg_src: &str) {
     let (resp, painter) = ui.allocate_painter(canvas_size, egui::Sense::click_and_drag());
     let rect = resp.rect;
 
@@ -1202,7 +1301,7 @@ fn render_svg_canvas(
     }
 
     let (vb_min, vb_size) = extract_svg_viewbox(svg_src);
-    let avail = rect.shrink(20.0_f32).size();
+    let avail = rect.shrink(16.0_f32).size();
     let fit_scale = (avail.x / vb_size.x.max(1.0_f32)).min(avail.y / vb_size.y.max(1.0_f32));
     let scale = fit_scale * state.canvas_zoom;
     let stage_rect = Rect::from_center_size(rect.center() + state.canvas_pan, vb_size * scale);
@@ -1210,7 +1309,11 @@ fn render_svg_canvas(
     if state.show_checkerboard {
         draw_checkerboard(&painter, stage_rect.intersect(rect));
     } else {
-        painter.rect_filled(stage_rect, egui::Rounding::ZERO, Color32::from_rgb(20, 24, 32));
+        painter.rect_filled(
+            stage_rect,
+            egui::Rounding::ZERO,
+            Color32::from_rgb(20, 24, 32),
+        );
     }
 
     let stage_painter = painter.with_clip_rect(stage_rect.intersect(rect));
@@ -1237,7 +1340,9 @@ fn render_svg_canvas(
 
         let fill_col = match fill_raw {
             Some("none") | Some("transparent") => None,
-            Some(v) if v.starts_with("url(#") => grad_ref.map(|g| apply_alpha(g.start_col, fill_op)),
+            Some(v) if v.starts_with("url(#") => {
+                grad_ref.map(|g| apply_alpha(g.start_col, fill_op))
+            }
             Some(v) => parse_svg_color(v).map(|c| apply_alpha(c, fill_op)),
             None => {
                 if tag == "line" || tag == "polyline" {
@@ -1327,10 +1432,7 @@ fn render_svg_canvas(
             "polyline" | "polygon" => {
                 if let Some(raw_pts) = attrs.get("points") {
                     let nums = parse_float_list(raw_pts);
-                    let pts: Vec<Pos2> = nums
-                        .chunks_exact(2)
-                        .map(|c| map_pt(c[0], c[1]))
-                        .collect();
+                    let pts: Vec<Pos2> = nums.chunks_exact(2).map(|c| map_pt(c[0], c[1])).collect();
                     let closed = tag == "polygon";
                     draw_svg_polygon(
                         &stage_painter,
@@ -1394,7 +1496,7 @@ fn render_svg_canvas(
 }
 
 // ============================================================================
-// 4. データチャート レンダラ (複数系列 棒グラフ / 折れ線グラフ)
+// 4. データチャート レンダラ
 // ============================================================================
 
 fn render_data_chart_canvas(ui: &mut egui::Ui, canvas_size: Vec2, json_src: &str) {
@@ -1447,7 +1549,6 @@ fn render_data_chart_canvas(ui: &mut egui::Ui, canvas_size: Vec2, json_src: &str
         );
     }
 
-    // 凡例
     let mut leg_x = rect.max.x - 24.0_f32;
     for (i, s) in spec.series.iter().enumerate().rev() {
         let col = palette[i % palette.len()];
@@ -1515,7 +1616,13 @@ fn render_data_chart_canvas(ui: &mut egui::Ui, canvas_size: Vec2, json_src: &str
     let n_cats = spec
         .labels
         .len()
-        .max(spec.series.iter().map(|s| s.values.len()).max().unwrap_or(0))
+        .max(
+            spec.series
+                .iter()
+                .map(|s| s.values.len())
+                .max()
+                .unwrap_or(0),
+        )
         .max(1);
     let zero_y = plot.max.y - ((0.0_f32 - min_v) / span).clamp(0.0_f32, 1.0_f32) * plot.height();
     let is_line = spec.kind.eq_ignore_ascii_case("line");
@@ -1529,7 +1636,8 @@ fn render_data_chart_canvas(ui: &mut egui::Ui, canvas_size: Vec2, json_src: &str
                 .enumerate()
                 .map(|(ci, &v)| {
                     let x = plot.min.x + ((ci as f32 + 0.5_f32) / n_cats as f32) * plot.width();
-                    let y = plot.max.y - ((v - min_v) / span).clamp(0.0_f32, 1.0_f32) * plot.height();
+                    let y =
+                        plot.max.y - ((v - min_v) / span).clamp(0.0_f32, 1.0_f32) * plot.height();
                     Pos2::new(x, y)
                 })
                 .collect();
@@ -1668,7 +1776,6 @@ fn extract_fenced_artifacts(
         }
     }
 
-    // コードフェンスなしで直接 <svg ...>...</svg> が含まれる場合のフォールバック抽出
     if block_idx == 0 {
         if let (Some(s), Some(e)) = (text.find("<svg"), text.rfind("</svg>")) {
             if e > s {
@@ -1750,8 +1857,7 @@ fn first_meaningful_title(body: &str, fallback: &str) -> String {
         {
             continue;
         }
-        let preview: String = t.chars().take(32).collect();
-        return preview;
+        return t.chars().take(32).collect();
     }
     fallback.to_string()
 }
@@ -1843,9 +1949,7 @@ fn scan_dir_for_artifacts(
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if name.starts_with('.')
-            || matches!(name, "target" | "crates" | "node_modules" | "data")
-        {
+        if name.starts_with('.') || matches!(name, "target" | "crates" | "node_modules" | "data") {
             continue;
         }
         if path.is_dir() {
@@ -1872,7 +1976,7 @@ fn scan_dir_for_artifacts(
 
         let kind_fmt = if matches!(
             ext.as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ppm" | "pgm" | "pbm"
+            "png" | "bmp" | "ppm" | "pgm" | "pbm" | "ico" | "jpg" | "jpeg" | "webp"
         ) {
             Some((ArtifactKind::RasterImage, ext.clone()))
         } else if ext == "svg" {
@@ -2078,35 +2182,33 @@ fn parse_mermaid_or_dot(src: &str) -> ParsedGraph {
     };
     let mut id_map: HashMap<String, usize> = HashMap::new();
 
-    let upsert_node = |token: &str,
-                       g: &mut ParsedGraph,
-                       map: &mut HashMap<String, usize>|
-     -> Option<usize> {
-        let (id, label, shape) = parse_node_token(token);
-        if id.is_empty() {
-            return None;
-        }
-        if let Some(&idx) = map.get(&id) {
-            if label != id {
-                g.nodes[idx].label = label.clone();
-                g.nodes[idx].shape = shape;
-                g.nodes[idx].size = estimate_node_size(&label, shape);
+    let upsert_node =
+        |token: &str, g: &mut ParsedGraph, map: &mut HashMap<String, usize>| -> Option<usize> {
+            let (id, label, shape) = parse_node_token(token);
+            if id.is_empty() {
+                return None;
             }
-            Some(idx)
-        } else {
-            let idx = g.nodes.len();
-            g.nodes.push(GraphNode {
-                id: id.clone(),
-                label: label.clone(),
-                shape,
-                layer: 0,
-                pos: Pos2::ZERO,
-                size: estimate_node_size(&label, shape),
-            });
-            map.insert(id, idx);
-            Some(idx)
-        }
-    };
+            if let Some(&idx) = map.get(&id) {
+                if label != id {
+                    g.nodes[idx].label = label.clone();
+                    g.nodes[idx].shape = shape;
+                    g.nodes[idx].size = estimate_node_size(&label, shape);
+                }
+                Some(idx)
+            } else {
+                let idx = g.nodes.len();
+                g.nodes.push(GraphNode {
+                    id: id.clone(),
+                    label: label.clone(),
+                    shape,
+                    layer: 0,
+                    pos: Pos2::ZERO,
+                    size: estimate_node_size(&label, shape),
+                });
+                map.insert(id, idx);
+                Some(idx)
+            }
+        };
 
     for raw_line in src.lines() {
         let line = raw_line.trim().trim_end_matches(';').trim();
@@ -2252,7 +2354,6 @@ fn parse_node_token(token: &str) -> (String, String, NodeShape) {
     if let Some(idx) = t.find(":::") {
         t = t[..idx].trim();
     }
-    // Graphviz `Node [label="..."]`
     if let Some(idx) = t.find(" [") {
         if t.contains("label=") {
             let id = t[..idx].trim().trim_matches('"').to_string();
@@ -2312,7 +2413,6 @@ fn layout_hierarchical_graph(g: &mut ParsedGraph, orientation: GraphOrientation)
         return;
     }
 
-    // DAG 階層割り当て（閉路が含まれても最大 n 回で安全に収束）
     let mut layers = vec![0_usize; n];
     for _ in 0..n {
         let mut changed = false;
@@ -2334,7 +2434,6 @@ fn layout_hierarchical_graph(g: &mut ParsedGraph, orientation: GraphOrientation)
         buckets[l].push(idx);
     }
 
-    // 交差を減らす重心ソート
     let mut order_pos = vec![0.0_f32; n];
     for (l, bucket) in buckets.iter_mut().enumerate() {
         if l > 0 {
@@ -2851,7 +2950,6 @@ fn draw_svg_polygon(
     }
 }
 
-/// 凹多角形（星・稲妻・山並み等）も破綻なく塗りつぶす軽量 Ear-Clipping 三角形分割
 fn ear_clip_triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
     let mut indices: Vec<usize> = (0..pts.len()).collect();
     if indices.len() > 1 {
@@ -2874,8 +2972,9 @@ fn ear_clip_triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
         })
         .sum();
     let ccw = signed_area >= 0.0_f32;
-    let cross =
-        |a: Pos2, b: Pos2, c: Pos2| -> f32 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) };
+    let cross = |a: Pos2, b: Pos2, c: Pos2| -> f32 {
+        (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    };
 
     let mut guard = indices.len() * indices.len() + 8;
     let mut i = 0_usize;
@@ -3059,8 +3158,8 @@ fn draw_checkerboard(painter: &egui::Painter, rect: Rect) {
     let tile = 14.0_f32;
     let c_a = Color32::from_rgb(28, 32, 40);
     let c_b = Color32::from_rgb(38, 44, 54);
-    let cols = ((rect.width() / tile).ceil() as usize).min(200);
-    let rows = ((rect.height() / tile).ceil() as usize).min(200);
+    let cols = ((rect.width() / tile).ceil() as usize).min(220);
+    let rows = ((rect.height() / tile).ceil() as usize).min(220);
 
     for r in 0..rows {
         for c in 0..cols {
@@ -3078,9 +3177,9 @@ fn draw_checkerboard(painter: &egui::Painter, rect: Rect) {
 fn studio_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
         .fill(Color32::from_rgb(27, 32, 42))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 70, 90)))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 68, 88)))
         .rounding(egui::Rounding::same(8.0_f32))
-        .inner_margin(egui::Margin::symmetric(14.0_f32, 10.0_f32))
+        .inner_margin(egui::Margin::symmetric(10.0_f32, 7.0_f32))
         .show(ui, add_contents);
 }
 
@@ -3094,7 +3193,7 @@ fn mini_tab(ui: &mut egui::Ui, selected: bool, label: &str, accent: Color32) -> 
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font_id, text_color);
-    let rect_size = Vec2::new(galley.size().x + 20.0_f32, 26.0_f32);
+    let rect_size = Vec2::new(galley.size().x + 18.0_f32, 25.0_f32);
     let (rect, resp) = ui.allocate_exact_size(rect_size, egui::Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -3108,7 +3207,7 @@ fn mini_tab(ui: &mut egui::Ui, selected: bool, label: &str, accent: Color32) -> 
         let border = if selected {
             Stroke::new(1.4_f32, accent)
         } else {
-            Stroke::new(1.0_f32, Color32::from_rgb(58, 70, 90))
+            Stroke::new(1.0_f32, Color32::from_rgb(56, 68, 88))
         };
         let rounding = egui::Rounding::same(6.0_f32);
         ui.painter().rect_filled(rect, rounding, bg);
@@ -3133,7 +3232,7 @@ fn unix_timestamp_secs() -> u64 {
 }
 
 // ============================================================================
-// スクラッチパッド & 起動直後に確認できる内蔵ビジュアルサンプル
+// スクラッチパッド & 内蔵ビジュアルサンプル
 // ============================================================================
 
 fn build_scratchpad_artifact(state: &StudioState) -> StudioArtifact {

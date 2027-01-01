@@ -15,6 +15,11 @@ pub enum CenterTab {
     LiveStream,
     OutputStudio,
     RunHistory,
+    SecurityAndPolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecuritySubTab {
     Tier1Grants,
     PolicyInspector,
 }
@@ -39,11 +44,28 @@ pub enum HistoryDetailTab {
     MarkdownLog,
 }
 
-/// GUI 側のローカル入力・選択状態とテレメトリ履歴
+/// GUI 側のローカル入力・選択状態・ドロワー開閉状態
 pub struct UiState {
     pub center_tab: CenterTab,
+    pub security_sub_tab: SecuritySubTab,
     pub right_tab: RightTab,
     pub role_filter: RoleFilter,
+    /// タスク入力ドロワーを開いているか
+    pub show_composer_drawer: bool,
+    /// タスク投入時に自動で入力ドロワーを畳んで画面を広くするか
+    pub auto_collapse_composer: bool,
+    /// モデル・ガード・並列数などのセッション設定ドロワーを開いているか
+    pub show_settings_drawer: bool,
+    /// 集中最大化モード (F11)
+    pub focus_maximize: bool,
+    /// ライブログ画面で左ロールパネルを表示するか
+    pub show_left_on_live: bool,
+    /// 他タブでも左ロールパネルを常時ピン留めするか
+    pub pin_left_globally: bool,
+    /// 右承認パネルを幅広モード (640px) で表示するか
+    pub wide_right_panel: bool,
+    /// ヘッダーから右承認パネルを開く要求フラグ
+    pub request_open_right_panel: bool,
     pub quick_mode: bool,
     pub quick_role_input: String,
     pub task_input: String,
@@ -84,8 +106,17 @@ impl Default for UiState {
 
         Self {
             center_tab: CenterTab::Dashboard,
+            security_sub_tab: SecuritySubTab::Tier1Grants,
             right_tab: RightTab::PendingQueue,
             role_filter: RoleFilter::All,
+            show_composer_drawer: false,
+            auto_collapse_composer: true,
+            show_settings_drawer: false,
+            focus_maximize: false,
+            show_left_on_live: true,
+            pin_left_globally: false,
+            wide_right_panel: false,
+            request_open_right_panel: false,
             quick_mode: false,
             quick_role_input: "PureCalc".to_string(),
             task_input: String::new(),
@@ -149,6 +180,29 @@ impl UiState {
             }
         }
     }
+
+    /// 現在のタブに応じた左ロール一覧パネルの表示判定（二重サイドバー防止）
+    pub fn is_left_panel_visible(&self, view: &BridgeView) -> bool {
+        if self.focus_maximize {
+            return false;
+        }
+        if self.pin_left_globally {
+            return true;
+        }
+        self.center_tab == CenterTab::LiveStream && self.show_left_on_live && view.swarm.is_some()
+    }
+
+    pub fn toggle_left_panel(&mut self, view: &BridgeView) {
+        let cur = self.is_left_panel_visible(view);
+        if self.center_tab == CenterTab::LiveStream && view.swarm.is_some() {
+            self.show_left_on_live = !cur;
+            if cur {
+                self.pin_left_globally = false;
+            }
+        } else {
+            self.pin_left_globally = !cur;
+        }
+    }
 }
 
 fn push_sample(buf: &mut VecDeque<f32>, val: f32) {
@@ -162,17 +216,15 @@ fn push_sample(buf: &mut VecDeque<f32>, val: f32) {
 // 共通の整列・カード・チャート描画コンポーネント
 // ============================================================================
 
-/// 大きな余白と明確な枠線を持つセクションカード
 fn section_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
         .fill(Color32::from_rgb(27, 32, 42))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 70, 90)))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 68, 88)))
         .rounding(egui::Rounding::same(8.0_f32))
-        .inner_margin(egui::Margin::symmetric(14.0_f32, 10.0_f32))
+        .inner_margin(egui::Margin::symmetric(12.0_f32, 9.0_f32))
         .show(ui, add_contents);
 }
 
-/// ボタンやコンボボックスの標準高さ (`interact_size.y`) に対して縦中央を厳密に揃えたラベル
 fn aligned_label(ui: &mut egui::Ui, text: &str, color: Color32) {
     let font_id = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui
@@ -187,15 +239,14 @@ fn aligned_label(ui: &mut egui::Ui, text: &str, color: Color32) {
     }
 }
 
-/// 丸ドットとテキストを単一矩形内で中央座標描画するステータスピル（上下ズレなし）
 fn status_pill(ui: &mut egui::Ui, color: Color32, text: &str, hover: &str) {
-    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let font_id = egui::TextStyle::Small.resolve(ui.style());
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), font_id, color);
-    let height = ui.spacing().interact_size.y.max(galley.size().y + 8.0_f32);
-    let pad_x = 12.0_f32;
-    let dot_space = 14.0_f32;
+    let height = 25.0_f32.max(galley.size().y + 6.0_f32);
+    let pad_x = 10.0_f32;
+    let dot_space = 12.0_f32;
     let width = pad_x * 2.0_f32 + dot_space + galley.size().x;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
 
@@ -205,12 +256,12 @@ fn status_pill(ui: &mut egui::Ui, color: Color32, text: &str, hover: &str) {
         painter.rect_filled(
             rect,
             rounding,
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 32),
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 30),
         );
         painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, color));
 
-        let dot_center = Pos2::new(rect.min.x + pad_x + 4.0_f32, rect.center().y);
-        painter.circle_filled(dot_center, 4.0_f32, color);
+        let dot_center = Pos2::new(rect.min.x + pad_x + 3.5_f32, rect.center().y);
+        painter.circle_filled(dot_center, 3.5_f32, color);
 
         let text_pos = Pos2::new(
             rect.min.x + pad_x + dot_space,
@@ -222,11 +273,10 @@ fn status_pill(ui: &mut egui::Ui, color: Color32, text: &str, hover: &str) {
     resp.on_hover_text(hover);
 }
 
-/// ラベルと等幅数値を同一ベースライン中央に揃えて描画するメトリクスチップ
 fn metric_chip(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
     let label_font = egui::TextStyle::Small.resolve(ui.style());
     let val_font = egui::TextStyle::Monospace.resolve(ui.style());
-    let label_col = Color32::from_rgb(175, 186, 204);
+    let label_col = Color32::from_rgb(172, 184, 202);
     let g_label = ui
         .painter()
         .layout_no_wrap(format!("{label}:"), label_font, label_col);
@@ -234,20 +284,20 @@ fn metric_chip(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
         .painter()
         .layout_no_wrap(value.to_string(), val_font, color);
 
-    let height = ui.spacing().interact_size.y;
-    let pad_x = 10.0_f32;
-    let gap = 6.0_f32;
+    let height = 26.0_f32;
+    let pad_x = 8.0_f32;
+    let gap = 5.0_f32;
     let width = pad_x * 2.0_f32 + g_label.size().x + gap + g_val.size().x;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
 
     if ui.is_rect_visible(rect) {
         let rounding = egui::Rounding::same(6.0_f32);
         let painter = ui.painter();
-        painter.rect_filled(rect, rounding, Color32::from_rgb(33, 39, 51));
+        painter.rect_filled(rect, rounding, Color32::from_rgb(32, 38, 49));
         painter.rect_stroke(
             rect,
             rounding,
-            Stroke::new(1.0_f32, Color32::from_rgb(66, 78, 98)),
+            Stroke::new(1.0_f32, Color32::from_rgb(62, 74, 94)),
         );
 
         let l_pos = Pos2::new(
@@ -263,37 +313,36 @@ fn metric_chip(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
     }
 }
 
-/// 選択・非選択に関わらず同じ枠サイズと完全中央揃えテキストを持つタブボタン
 fn tab_button(ui: &mut egui::Ui, selected: bool, label: &str, accent: Color32) -> bool {
     let font_id = egui::TextStyle::Button.resolve(ui.style());
     let text_color = if selected {
         Color32::WHITE
     } else {
-        Color32::from_rgb(190, 202, 220)
+        Color32::from_rgb(188, 200, 218)
     };
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font_id, text_color);
-    let height = 30.0_f32;
-    let pad_x = 13.0_f32;
+    let height = 28.0_f32;
+    let pad_x = 11.0_f32;
     let width = galley.size().x + pad_x * 2.0_f32;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
 
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered();
         let bg = if selected {
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 64)
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 66)
         } else if hovered {
             Color32::from_rgb(46, 55, 72)
         } else {
-            Color32::from_rgb(32, 38, 49)
+            Color32::from_rgb(31, 37, 48)
         };
         let border = if selected {
             Stroke::new(1.5_f32, accent)
         } else if hovered {
             Stroke::new(1.0_f32, Color32::from_rgb(110, 138, 178))
         } else {
-            Stroke::new(1.0_f32, Color32::from_rgb(58, 70, 90))
+            Stroke::new(1.0_f32, Color32::from_rgb(56, 68, 88))
         };
         let rounding = egui::Rounding::same(6.0_f32);
         let painter = ui.painter();
@@ -318,13 +367,12 @@ fn tab_button(ui: &mut egui::Ui, selected: bool, label: &str, accent: Color32) -
     resp.clicked()
 }
 
-/// ダッシュボード上部の大きな KPI カード
 fn kpi_card(ui: &mut egui::Ui, title: &str, main_value: &str, sub_note: &str, accent: Color32) {
     egui::Frame::none()
         .fill(Color32::from_rgb(29, 35, 46))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(64, 77, 98)))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(62, 75, 96)))
         .rounding(egui::Rounding::same(8.0_f32))
-        .inner_margin(egui::Margin::symmetric(12.0_f32, 10.0_f32))
+        .inner_margin(egui::Margin::symmetric(12.0_f32, 9.0_f32))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -332,10 +380,10 @@ fn kpi_card(ui: &mut egui::Ui, title: &str, main_value: &str, sub_note: &str, ac
                     .small()
                     .color(Color32::from_rgb(168, 180, 200)),
             );
-            ui.add_space(3.0);
+            ui.add_space(2.0);
             ui.label(
                 RichText::new(main_value)
-                    .size(18.0)
+                    .size(17.5)
                     .strong()
                     .monospace()
                     .color(accent),
@@ -344,13 +392,13 @@ fn kpi_card(ui: &mut egui::Ui, title: &str, main_value: &str, sub_note: &str, ac
             ui.label(
                 RichText::new(sub_note)
                     .small()
-                    .color(Color32::from_rgb(150, 162, 182)),
+                    .color(Color32::from_rgb(148, 160, 180)),
             );
         });
 }
 
 // ============================================================================
-// 上部パネル：稼働ステータス・並列ワーカースライダー・タスク投入バー
+// 上部 1行グローバルナビゲーションヘッダー + 折りたたみ式ドロワー
 // ============================================================================
 
 pub fn render_top_panel(
@@ -359,52 +407,247 @@ pub fn render_top_panel(
     state: &mut UiState,
     bridge: &GuiBridge,
 ) {
-    ui.add_space(4.0);
+    let accent = Color32::from_rgb(70, 155, 245);
+    let studio_accent = Color32::from_rgb(190, 130, 250);
+    let live_log_count = view
+        .swarm
+        .as_ref()
+        .map(|s| s.recent_logs.len())
+        .unwrap_or(0);
+    let studio_count = studio::count_available_artifacts(view, &state.studio);
+    let pending_cnt = view.pending_approvals.len();
 
-    section_card(ui, |ui| {
-        // 1行目: タイトル・状態ピル・セッション開始/停止
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 30.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                aligned_label(ui, "agent-gui", Color32::WHITE);
+    // 1行目: メイン画面タブ（左）＋ ステータス・ドロワー開閉トグル（右）
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+
+        ui.label(
+            RichText::new("agent-gui")
+                .strong()
+                .color(Color32::from_rgb(215, 228, 248)),
+        );
+        ui.separator();
+
+        if tab_button(
+            ui,
+            state.center_tab == CenterTab::Dashboard,
+            "ダッシュボード",
+            accent,
+        ) {
+            state.center_tab = CenterTab::Dashboard;
+        }
+        if tab_button(
+            ui,
+            state.center_tab == CenterTab::LiveStream,
+            &format!("ライブログ ({live_log_count})"),
+            accent,
+        ) {
+            state.center_tab = CenterTab::LiveStream;
+        }
+        if tab_button(
+            ui,
+            state.center_tab == CenterTab::OutputStudio,
+            &format!("AI 出力スタジオ ({studio_count})"),
+            studio_accent,
+        ) {
+            state.center_tab = CenterTab::OutputStudio;
+        }
+        if tab_button(
+            ui,
+            state.center_tab == CenterTab::RunHistory,
+            &format!("履歴 & Rollback ({})", view.history_entries.len()),
+            accent,
+        ) {
+            state.center_tab = CenterTab::RunHistory;
+        }
+        if tab_button(
+            ui,
+            state.center_tab == CenterTab::SecurityAndPolicy,
+            &format!("ガードレール ({})", view.tier1_grants.len()),
+            accent,
+        ) {
+            state.center_tab = CenterTab::SecurityAndPolicy;
+        }
+
+        // 右側: 状態ピル & ドロワー開閉ボタン
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+
+            let settings_open = !state.focus_maximize && state.show_settings_drawer;
+            if tab_button(ui, settings_open, "設定", Color32::from_rgb(130, 175, 235)) {
+                state.focus_maximize = false;
+                state.show_settings_drawer = !state.show_settings_drawer;
+            }
+
+            let composer_open = !state.focus_maximize && state.show_composer_drawer;
+            if tab_button(
+                ui,
+                composer_open,
+                "＋ タスク投入 (F2)",
+                Color32::from_rgb(75, 195, 135),
+            ) {
+                state.focus_maximize = false;
+                state.show_composer_drawer = !state.show_composer_drawer;
+            }
+
+            if pending_cnt > 0
+                && tab_button(
+                    ui,
+                    true,
+                    &format!("承認待ち {pending_cnt} 件"),
+                    Color32::from_rgb(245, 190, 60),
+                )
+            {
+                state.request_open_right_panel = true;
+            }
+
+            let (comp, pool) = match &view.swarm {
+                Some(s) => (s.active_computing_workers, s.desired_pool),
+                None => (0, view.max_workers),
+            };
+            metric_chip(
+                ui,
+                "稼働",
+                &format!("{comp}/{pool}"),
+                Color32::from_rgb(95, 195, 255),
+            );
+
+            let (seal_color, seal_label) = if view.config_seal_ok {
+                (Color32::from_rgb(90, 210, 145), "Seal")
+            } else {
+                (Color32::from_rgb(245, 85, 85), "SEAL!")
+            };
+            status_pill(
+                ui,
+                seal_color,
+                seal_label,
+                &format!(
+                    "{}\nConfig: {}\nWS: {}",
+                    view.config_seal_msg,
+                    view.config_path_display,
+                    view.policy_summary.workspace_root
+                ),
+            );
+
+            let (dot_color, status_short) = match view.ollama_online {
+                Some(true) => (Color32::from_rgb(70, 215, 130), "Ollama"),
+                Some(false) => (Color32::from_rgb(240, 90, 90), "Offline"),
+                None => (Color32::from_rgb(175, 180, 190), "..."),
+            };
+            status_pill(ui, dot_color, status_short, &view.ollama_status);
+        });
+    });
+
+    // 通知バナー（存在する場合のみ 1行で表示）
+    if let Some((msg, is_err)) = &view.status_banner {
+        ui.add_space(5.0);
+        let (bg, border) = if *is_err {
+            (
+                Color32::from_rgba_unmultiplied(120, 30, 30, 225),
+                Color32::from_rgb(235, 95, 95),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(24, 82, 52, 225),
+                Color32::from_rgb(85, 205, 135),
+            )
+        };
+        egui::Frame::none()
+            .fill(bg)
+            .stroke(Stroke::new(1.0_f32, border))
+            .rounding(egui::Rounding::same(6.0_f32))
+            .inner_margin(egui::Margin::symmetric(10.0_f32, 5.0_f32))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(msg).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("閉じる").clicked() {
+                            bridge.send(GuiAction::ClearBanner);
+                        }
+                    });
+                });
+            });
+    }
+
+    if state.focus_maximize {
+        return;
+    }
+
+    // 折りたたみドロワー1: セッション・モデル・並列数設定（「設定」押下時のみ展開）
+    if state.show_settings_drawer {
+        ui.add_space(6.0);
+        section_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+
+                aligned_label(ui, "Model:", Color32::from_rgb(185, 196, 214));
+                ui.push_id("top_model_combo", |ui| {
+                    egui::ComboBox::from_label("")
+                        .selected_text(&state.draft_model)
+                        .width(155.0)
+                        .show_ui(ui, |ui| {
+                            for m in &view.available_models {
+                                ui.selectable_value(&mut state.draft_model, m.clone(), m);
+                            }
+                        });
+                });
+
+                aligned_label(ui, "Guard:", Color32::from_rgb(185, 196, 214));
+                ui.push_id("top_guard_combo", |ui| {
+                    egui::ComboBox::from_label("")
+                        .selected_text(approval_mode_label(state.draft_approval_mode))
+                        .width(165.0)
+                        .show_ui(ui, |ui| {
+                            for mode in [
+                                ApprovalMode::AutoSafe,
+                                ApprovalMode::PromptAll,
+                                ApprovalMode::DenyShell,
+                                ApprovalMode::AutoSafeNonInteractive,
+                            ] {
+                                ui.selectable_value(
+                                    &mut state.draft_approval_mode,
+                                    mode,
+                                    approval_mode_label(mode),
+                                );
+                            }
+                        });
+                });
+
+                ui.checkbox(&mut state.draft_dry_run, "Dry-Run");
                 ui.separator();
 
-                let (dot_color, status_short) = match view.ollama_online {
-                    Some(true) => (Color32::from_rgb(70, 215, 130), "Ollama Online"),
-                    Some(false) => (Color32::from_rgb(240, 90, 90), "Ollama Offline"),
-                    None => (Color32::from_rgb(175, 180, 190), "Ollama Checking..."),
-                };
-                status_pill(ui, dot_color, status_short, &view.ollama_status);
-
-                let (seal_color, seal_label) = if view.config_seal_ok {
-                    (Color32::from_rgb(90, 210, 145), "Seal OK")
-                } else {
-                    (Color32::from_rgb(245, 85, 85), "SEAL ALERT")
-                };
-                status_pill(
+                let min_w = view
+                    .swarm
+                    .as_ref()
+                    .map(|s| s.min_workers)
+                    .unwrap_or(1)
+                    .max(1);
+                let mut max_w = view.max_workers.max(min_w);
+                aligned_label(ui, "最大並列:", Color32::from_rgb(185, 196, 214));
+                if ui
+                    .add_sized(
+                        [110.0, 26.0],
+                        egui::Slider::new(&mut max_w, min_w..=16).show_value(false),
+                    )
+                    .changed()
+                {
+                    bridge.send(GuiAction::SetMaxWorkers(max_w));
+                }
+                metric_chip(
                     ui,
-                    seal_color,
-                    seal_label,
-                    &format!(
-                        "{}\nConfig: {}\nWorkspace: {}\nTier-1 Grants: {} 件",
-                        view.config_seal_msg,
-                        view.config_path_display,
-                        view.policy_summary.workspace_root,
-                        view.tier1_grants.len()
-                    ),
+                    "上限",
+                    &format!("{max_w}"),
+                    Color32::from_rgb(130, 205, 255),
                 );
 
-                if ui
-                    .button("再確認")
-                    .on_hover_text("Ollamaモデル一覧と封印ハッシュを再検証")
-                    .clicked()
-                {
+                if ui.button("疎通再確認").clicked() {
                     bridge.send(GuiAction::RefreshHealthAndModels);
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("▲ 閉じる").clicked() {
+                        state.show_settings_drawer = false;
+                    }
                     let is_session_active = view.swarm.as_ref().is_some_and(|s| !s.finished);
                     if is_session_active && ui.button("停止・保存").clicked() {
                         bridge.send(GuiAction::StopSession);
@@ -422,161 +665,16 @@ pub fn render_top_panel(
                             model: state.draft_model.clone(),
                         });
                     }
-                    ui.checkbox(&mut state.draft_dry_run, "Dry-Run")
-                        .on_hover_text(
-                            "有効時はファイル書き込み・コマンド実行を行わず調査と提案のみ実行",
-                        );
                 });
-            },
-        );
-
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        // 2行目: Model / Guard / 最大並列ロール スライダー / メトリクスチップ
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 30.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-
-                aligned_label(ui, "Model", Color32::from_rgb(185, 196, 214));
-                ui.push_id("top_model_combo", |ui| {
-                    egui::ComboBox::from_label("")
-                        .selected_text(&state.draft_model)
-                        .width(160.0)
-                        .show_ui(ui, |ui| {
-                            for m in &view.available_models {
-                                ui.selectable_value(&mut state.draft_model, m.clone(), m);
-                            }
-                        });
-                });
-
-                ui.add_space(4.0);
-                aligned_label(ui, "Guard", Color32::from_rgb(185, 196, 214));
-                ui.push_id("top_guard_combo", |ui| {
-                    egui::ComboBox::from_label("")
-                        .selected_text(approval_mode_label(state.draft_approval_mode))
-                        .width(175.0)
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                ApprovalMode::AutoSafe,
-                                ApprovalMode::PromptAll,
-                                ApprovalMode::DenyShell,
-                                ApprovalMode::AutoSafeNonInteractive,
-                            ] {
-                                ui.selectable_value(
-                                    &mut state.draft_approval_mode,
-                                    mode,
-                                    approval_mode_label(mode),
-                                );
-                            }
-                        });
-                });
-
-                ui.separator();
-
-                let min_w = view
-                    .swarm
-                    .as_ref()
-                    .map(|s| s.min_workers)
-                    .unwrap_or(1)
-                    .max(1);
-                let mut max_w = view.max_workers.max(min_w);
-                aligned_label(ui, "最大並列ロール", Color32::from_rgb(185, 196, 214));
-                if ui
-                    .add_sized(
-                        [130.0, 28.0],
-                        egui::Slider::new(&mut max_w, min_w..=16).show_value(false),
-                    )
-                    .changed()
-                {
-                    bridge.send(GuiAction::SetMaxWorkers(max_w));
-                }
-                metric_chip(
-                    ui,
-                    "上限",
-                    &format!("{max_w}"),
-                    Color32::from_rgb(130, 205, 255),
-                );
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (comp, pool, wait, plan) = match &view.swarm {
-                        Some(s) => (
-                            s.active_computing_workers,
-                            s.desired_pool,
-                            s.waiting_approval_workers,
-                            s.in_flight_planners,
-                        ),
-                        None => (0, max_w, view.pending_approvals.len(), 0),
-                    };
-                    metric_chip(
-                        ui,
-                        "分割中",
-                        &plan.to_string(),
-                        Color32::from_rgb(190, 155, 255),
-                    );
-                    metric_chip(
-                        ui,
-                        "承認待",
-                        &wait.to_string(),
-                        Color32::from_rgb(245, 195, 65),
-                    );
-                    metric_chip(
-                        ui,
-                        "稼働枠",
-                        &format!("{comp}/{pool}"),
-                        Color32::from_rgb(95, 195, 255),
-                    );
-                });
-            },
-        );
-    });
-
-    if let Some((msg, is_err)) = &view.status_banner {
-        ui.add_space(6.0);
-        let (bg, border) = if *is_err {
-            (
-                Color32::from_rgba_unmultiplied(120, 30, 30, 225),
-                Color32::from_rgb(235, 95, 95),
-            )
-        } else {
-            (
-                Color32::from_rgba_unmultiplied(24, 82, 52, 225),
-                Color32::from_rgb(85, 205, 135),
-            )
-        };
-        egui::Frame::none()
-            .fill(bg)
-            .stroke(Stroke::new(1.0_f32, border))
-            .rounding(egui::Rounding::same(8.0_f32))
-            .inner_margin(egui::Margin::symmetric(14.0_f32, 8.0_f32))
-            .show(ui, |ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 28.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        aligned_label(ui, msg, Color32::WHITE);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("閉じる").clicked() {
-                                bridge.send(GuiAction::ClearBanner);
-                            }
-                        });
-                    },
-                );
             });
+        });
     }
 
-    ui.add_space(6.0);
-
-    // タスク投入カード
-    section_card(ui, |ui| {
-        let accent = Color32::from_rgb(70, 155, 245);
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 30.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
+    // 折りたたみドロワー2: タスク投入バー（「＋ タスク投入 (F2)」押下時のみ展開）
+    if state.show_composer_drawer {
+        ui.add_space(6.0);
+        section_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if tab_button(ui, !state.quick_mode, "自動ロール分割 (Goal)", accent) {
                     state.quick_mode = false;
@@ -590,15 +688,21 @@ pub fn render_top_panel(
                     aligned_label(ui, "役割名:", Color32::from_rgb(185, 196, 214));
                     ui.add(
                         egui::TextEdit::singleline(&mut state.quick_role_input)
-                            .desired_width(145.0)
+                            .desired_width(135.0)
                             .hint_text("例: PureCalc"),
                     );
                 }
 
+                ui.separator();
+                ui.checkbox(&mut state.auto_collapse_composer, "投入後に自動で畳む");
+
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("▲ 畳む").clicked() {
+                        state.show_composer_drawer = false;
+                    }
+
                     let can_submit = !state.task_input.trim().is_empty()
                         && (!state.quick_mode || !state.quick_role_input.trim().is_empty());
-
                     let submit_clicked = ui
                         .add_enabled(
                             can_submit,
@@ -618,24 +722,22 @@ pub fn render_top_panel(
                         state.task_input.clear();
                     }
                 });
-            },
-        );
+            });
 
-        ui.add_space(8.0);
-        let hint = if state.quick_mode {
-            "単一ロールへの具体的な指示を入力（例: 12, 18, 25, 30 の平均と標準偏差を eval_pure で計算して報告して）"
-        } else {
-            "エージェント稼働中でも新しいタスクを追加できます（自動で専門ロールを増減して並列実行）"
-        };
-        ui.add(
-            egui::TextEdit::multiline(&mut state.task_input)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .hint_text(hint),
-        );
-    });
-
-    ui.add_space(4.0);
+            ui.add_space(6.0);
+            let hint = if state.quick_mode {
+                "単一ロールへの具体的な指示を入力（例: 12, 18, 25, 30 の平均と標準偏差を eval_pure で計算して報告して）"
+            } else {
+                "エージェント稼働中でも新しいタスクを追加できます（自動で専門ロールを増減して並列実行）"
+            };
+            ui.add(
+                egui::TextEdit::multiline(&mut state.task_input)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(hint),
+            );
+        });
+    }
 }
 
 fn submit_task_from_bar(state: &mut UiState, bridge: &GuiBridge) {
@@ -656,13 +758,16 @@ fn submit_task_from_bar(state: &mut UiState, bridge: &GuiBridge) {
         bridge.send(GuiAction::AddGoal(text));
     }
     state.task_input.clear();
+    if state.auto_collapse_composer {
+        state.show_composer_drawer = false;
+    }
     if state.center_tab != CenterTab::OutputStudio {
         state.center_tab = CenterTab::LiveStream;
     }
 }
 
 // ============================================================================
-// 左ペイン：動的ロール＆サブタスク稼働ボード + 目盛り付き稼働率グラフ
+// 左ペイン：動的ロール＆サブタスク稼働ボード
 // ============================================================================
 
 pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut UiState) {
@@ -670,7 +775,7 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
         .resizable(false)
         .frame(egui::Frame::none())
         .show_inside(ui, |ui| {
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             section_card(ui, |ui| {
                 let latest_pct = state
                     .utilization_history
@@ -678,7 +783,7 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
                     .map(|v| (v * 100.0_f32).round() as usize)
                     .unwrap_or(0);
                 ui.horizontal(|ui| {
-                    aligned_label(ui, "Worker Utilization", Color32::from_rgb(205, 215, 232));
+                    aligned_label(ui, "Utilization", Color32::from_rgb(205, 215, 232));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         aligned_label(
                             ui,
@@ -687,13 +792,13 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
                         );
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(2.0);
                 draw_sparkline(
                     ui,
                     &state.utilization_history,
                     0.0_f32,
                     1.0_f32,
-                    72.0_f32,
+                    58.0_f32,
                     Color32::from_rgb(80, 185, 255),
                     "100%",
                 );
@@ -704,7 +809,7 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
     egui::CentralPanel::default()
         .frame(egui::Frame::none())
         .show_inside(ui, |ui| {
-            ui.add_space(6.0);
+            ui.add_space(4.0);
 
             let (total_cnt, active_cnt, done_cnt, fail_cnt, state_tag, tag_color) =
                 match &view.swarm {
@@ -735,32 +840,28 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
                         } else if snap.is_idle {
                             ("待機中", Color32::from_rgb(120, 215, 155))
                         } else {
-                            ("並列稼働中", Color32::from_rgb(95, 190, 255))
+                            ("稼働中", Color32::from_rgb(95, 190, 255))
                         };
                         (total, active, done, fail, t, c)
                     }
                     None => (0, 0, 0, 0, "未起動", Color32::from_rgb(155, 168, 186)),
                 };
 
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), 28.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    aligned_label(ui, "動的ロール & タスク", Color32::WHITE);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        status_pill(ui, tag_color, state_tag, "現在の Swarm スケジューラ状態");
-                    });
-                },
-            );
+            ui.horizontal(|ui| {
+                aligned_label(ui, "ロール一覧", Color32::WHITE);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    status_pill(ui, tag_color, state_tag, "現在の Swarm スケジューラ状態");
+                });
+            });
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             let filter_accent = Color32::from_rgb(70, 155, 245);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                 if tab_button(
                     ui,
                     state.role_filter == RoleFilter::All,
-                    &format!("全て ({total_cnt})"),
+                    &format!("全 ({total_cnt})"),
                     filter_accent,
                 ) {
                     state.role_filter = RoleFilter::All;
@@ -776,7 +877,7 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
                 if tab_button(
                     ui,
                     state.role_filter == RoleFilter::Completed,
-                    &format!("完了 ({done_cnt})"),
+                    &format!("完 ({done_cnt})"),
                     filter_accent,
                 ) {
                     state.role_filter = RoleFilter::Completed;
@@ -794,17 +895,17 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
             if state.selected_subtask_id.is_some() {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut state.filter_logs_by_subtask, "選択ロールのみログ表示");
-                    if ui.button("解除").clicked() {
+                    ui.checkbox(&mut state.filter_logs_by_subtask, "選択のみ");
+                    if ui.small_button("解除").clicked() {
                         state.selected_subtask_id = None;
                         state.filter_logs_by_subtask = false;
                     }
                 });
             }
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.separator();
-            ui.add_space(6.0);
+            ui.add_space(4.0);
 
             let Some(snap) = &view.swarm else {
                 section_card(ui, |ui| {
@@ -814,33 +915,8 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
                             .strong()
                             .color(Color32::from_rgb(195, 208, 228)),
                     );
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(
-                            "上部の入力欄または「AI 出力スタジオ」からタスクを投入すると、自動で専門ロールを編成して実行します。",
-                        )
-                        .color(Color32::from_rgb(158, 172, 192)),
-                    );
-                    ui.add_space(8.0);
-                    egui::Grid::new("idle_left_summary_grid")
-                        .striped(true)
-                        .num_columns(2)
-                        .spacing([12.0, 6.0])
-                        .show(ui, |ui| {
-                            ui.label(RichText::new("最大並列枠").color(Color32::GRAY));
-                            ui.label(
-                                RichText::new(format!("{} ロール", view.max_workers)).monospace(),
-                            );
-                            ui.end_row();
-
-                            ui.label(RichText::new("使用モデル").color(Color32::GRAY));
-                            ui.label(RichText::new(&view.active_model).monospace());
-                            ui.end_row();
-
-                            ui.label(RichText::new("ガードモード").color(Color32::GRAY));
-                            ui.label(approval_mode_label(view.approval_mode));
-                            ui.end_row();
-                        });
+                    ui.add_space(4.0);
+                    ui.label("右上の「＋ タスク投入 (F2)」から指示を送ると自動編成されます。");
                 });
                 return;
             };
@@ -849,69 +925,18 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        section_card(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            egui::Grid::new("left_run_meta_grid")
-                                .num_columns(2)
-                                .spacing([10.0, 4.0])
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new("Run ID").color(Color32::GRAY));
-                                    ui.label(RichText::new(&snap.run_id).monospace());
-                                    ui.end_row();
-
-                                    ui.label(RichText::new("WS").color(Color32::GRAY));
-                                    ui.label(RichText::new(&snap.workspace_root).monospace());
-                                    ui.end_row();
-                                });
-                        });
-
-                        ui.add_space(6.0);
-
-                        if !snap.goals.is_empty() {
-                            section_card(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new(format!("投入済みゴール ({})", snap.goals.len()))
-                                        .strong(),
-                                );
-                                ui.add_space(4.0);
-                                egui::Grid::new("goals_table")
-                                    .striped(true)
-                                    .num_columns(2)
-                                    .spacing([10.0, 5.0])
-                                    .show(ui, |ui| {
-                                        for g in &snap.goals {
-                                            ui.label(
-                                                RichText::new(format!("G#{}", g.id))
-                                                    .monospace()
-                                                    .strong()
-                                                    .color(Color32::from_rgb(145, 200, 255)),
-                                            );
-                                            let preview: String =
-                                                g.text.replace('\n', " ").chars().take(42).collect();
-                                            ui.label(preview).on_hover_text(&g.text);
-                                            ui.end_row();
-                                        }
-                                    });
-                            });
-                            ui.add_space(8.0);
-                        }
-
                         if snap.subtasks.is_empty() {
                             section_card(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 if snap.in_flight_planners > 0 {
                                     ui.label(
-                                        RichText::new(
-                                            "コーディネーターがタスクを専門ロールへ細分化中...",
-                                        )
-                                        .color(Color32::from_rgb(130, 195, 255))
-                                        .strong(),
+                                        RichText::new("コーディネーターがロール分割中...")
+                                            .color(Color32::from_rgb(130, 195, 255))
+                                            .strong(),
                                     );
                                 } else {
                                     ui.label(
-                                        RichText::new("新しいゴールの投入を待機しています。")
-                                            .color(Color32::GRAY),
+                                        RichText::new("ゴール投入待機中").color(Color32::GRAY),
                                     );
                                 }
                             });
@@ -923,7 +948,7 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
                                 continue;
                             }
                             render_subtask_card(ui, st, state);
-                            ui.add_space(8.0);
+                            ui.add_space(6.0);
                         }
                     });
             });
@@ -952,56 +977,41 @@ fn render_subtask_card(ui: &mut egui::Ui, st: &SwarmSubtaskView, state: &mut UiS
             if is_selected { 2.0_f32 } else { 1.0_f32 },
             border_color,
         ))
-        .rounding(egui::Rounding::same(8.0_f32))
-        .inner_margin(egui::Margin::symmetric(12.0_f32, 10.0_f32))
+        .rounding(egui::Rounding::same(7.0_f32))
+        .inner_margin(egui::Margin::symmetric(10.0_f32, 8.0_f32))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), 28.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    if ui
-                        .selectable_label(
-                            is_selected,
-                            RichText::new(format!("T{}: {}", st.id, st.role))
-                                .strong()
-                                .monospace(),
-                        )
-                        .clicked()
-                    {
-                        state.selected_subtask_id = Some(st.id);
-                        if state.center_tab != CenterTab::OutputStudio {
-                            state.center_tab = CenterTab::LiveStream;
-                        }
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(
+                        is_selected,
+                        RichText::new(format!("T{}: {}", st.id, st.role))
+                            .strong()
+                            .monospace(),
+                    )
+                    .clicked()
+                {
+                    state.selected_subtask_id = Some(st.id);
+                    if state.center_tab != CenterTab::OutputStudio {
+                        state.center_tab = CenterTab::LiveStream;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        status_pill(ui, border_color, badge_text, st.status.as_str());
-                    });
-                },
-            );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    status_pill(ui, border_color, badge_text, st.status.as_str());
+                });
+            });
 
-            ui.add_space(4.0);
-            ui.label(&st.title);
-
-            if !st.depends_on.is_empty() {
-                let deps: Vec<String> = st.depends_on.iter().map(|d| format!("T{d}")).collect();
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(format!("先行依存: {}", deps.join(", ")))
-                        .small()
-                        .monospace()
-                        .color(Color32::from_rgb(165, 182, 208)),
-                );
-            }
+            ui.add_space(2.0);
+            ui.label(RichText::new(&st.title).small());
 
             if st.status == SwarmSubtaskStatus::Running {
                 let ratio =
                     (st.current_step as f32 / st.max_steps.max(1) as f32).clamp(0.0_f32, 1.0_f32);
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 ui.add(
                     egui::ProgressBar::new(ratio)
                         .text(format!(
-                            "step {}/{} {}",
+                            "{}/{} {}",
                             st.current_step,
                             st.max_steps,
                             st.active_tool
@@ -1014,28 +1024,20 @@ fn render_subtask_card(ui: &mut egui::Ui, st: &SwarmSubtaskView, state: &mut UiS
             }
 
             if let Some((app_id, target_desc)) = &st.waiting_approval {
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new(format!("承認待ち #{app_id}: {target_desc}"))
+                        RichText::new(format!("承認待 #{app_id}: {target_desc}"))
+                            .small()
                             .color(Color32::from_rgb(255, 210, 90))
                             .strong(),
                     );
-                    if ui.button("Diff確認 →").clicked() {
+                    if ui.small_button("Diff →").clicked() {
                         state.selected_approval_id = Some(*app_id);
                         state.right_tab = RightTab::PendingQueue;
+                        state.request_open_right_panel = true;
                     }
                 });
-            }
-
-            if !st.summary.trim().is_empty() {
-                let sum_prev: String = st.summary.replace('\n', " ").chars().take(96).collect();
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(sum_prev)
-                        .small()
-                        .color(Color32::from_rgb(190, 208, 196)),
-                );
             }
         });
 }
@@ -1047,14 +1049,14 @@ fn subtask_visual_style(
     let alpha = if is_selected { 78 } else { 42 };
     if st.waiting_approval.is_some() {
         return (
-            "Tier-2承認待",
+            "承認待",
             Color32::from_rgb(245, 195, 65),
             Color32::from_rgba_unmultiplied(120, 90, 20, alpha),
         );
     }
     match st.status {
         SwarmSubtaskStatus::Queued => (
-            "待機キュー",
+            "待機",
             Color32::from_rgb(148, 164, 186),
             Color32::from_rgba_unmultiplied(55, 65, 82, alpha),
         ),
@@ -1069,7 +1071,7 @@ fn subtask_visual_style(
             Color32::from_rgba_unmultiplied(25, 96, 52, alpha),
         ),
         SwarmSubtaskStatus::Failed => (
-            "失敗/却下",
+            "失敗",
             Color32::from_rgb(238, 92, 92),
             Color32::from_rgba_unmultiplied(116, 30, 32, alpha),
         ),
@@ -1077,7 +1079,7 @@ fn subtask_visual_style(
 }
 
 // ============================================================================
-// 右ペイン：Tier-2 承認キュー＆色付き Unified Diff ビューア
+// 右ペイン：Tier-2 承認キュー＆色付き Unified Diff ビューア（幅広切替対応）
 // ============================================================================
 
 pub fn render_right_approvals_panel(
@@ -1086,9 +1088,8 @@ pub fn render_right_approvals_panel(
     state: &mut UiState,
     bridge: &GuiBridge,
 ) {
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     let pending_len = view.pending_approvals.len();
-
     let q_accent = if pending_len > 0 {
         Color32::from_rgb(245, 195, 65)
     } else {
@@ -1096,11 +1097,11 @@ pub fn render_right_approvals_panel(
     };
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.x = 6.0;
         if tab_button(
             ui,
             state.right_tab == RightTab::PendingQueue,
-            &format!("Tier-2 承認キュー ({pending_len})"),
+            &format!("承認キュー ({pending_len})"),
             q_accent,
         ) {
             state.right_tab = RightTab::PendingQueue;
@@ -1108,16 +1109,21 @@ pub fn render_right_approvals_panel(
         if tab_button(
             ui,
             state.right_tab == RightTab::GuardrailEvents,
-            &format!("通過/降格ログ ({})", view.approval_events.len()),
+            &format!("通過ログ ({})", view.approval_events.len()),
             Color32::from_rgb(70, 155, 245),
         ) {
             state.right_tab = RightTab::GuardrailEvents;
         }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.toggle_value(&mut state.wide_right_panel, "幅広 Diff")
+                .on_hover_text("Diff レビュー領域を 640px に広げて見やすくします");
+        });
     });
 
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     ui.separator();
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 
     match state.right_tab {
         RightTab::PendingQueue => render_pending_queue_tab(ui, view, state, bridge),
@@ -1139,10 +1145,8 @@ fn render_pending_queue_tab(
                     .strong()
                     .color(Color32::from_rgb(125, 220, 155)),
             );
-            ui.add_space(8.0);
-            ui.label("• 純粋計算 (eval_pure) は無条件 Tier-1 で自動通過します。");
-            ui.add_space(4.0);
-            ui.label("• ファイル書き込みやコマンド実行で確認が必要になるとここに表示され、他ロールは止まらず並列稼働を続けます。");
+            ui.add_space(6.0);
+            ui.label("書き込みやコマンド実行で確認が必要になるとここに表示され、他ロールは止まらず並列稼働を続けます。");
         });
         return;
     }
@@ -1166,11 +1170,11 @@ fn render_pending_queue_tab(
         }
     });
 
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 
     ui.push_id("pending_cards_scroll", |ui| {
         ScrollArea::vertical()
-            .max_height(200.0)
+            .max_height(145.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for req in &view.pending_approvals {
@@ -1183,8 +1187,8 @@ fn render_pending_queue_tab(
                     egui::Frame::none()
                         .fill(Color32::from_rgb(33, 36, 44))
                         .stroke(Stroke::new(if is_sel { 2.0_f32 } else { 1.0_f32 }, border))
-                        .rounding(egui::Rounding::same(8.0_f32))
-                        .inner_margin(egui::Margin::symmetric(12.0_f32, 10.0_f32))
+                        .rounding(egui::Rounding::same(7.0_f32))
+                        .inner_margin(egui::Margin::symmetric(10.0_f32, 6.0_f32))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -1200,7 +1204,8 @@ fn render_pending_queue_tab(
                                     state.selected_approval_id = Some(req.id);
                                 }
                                 ui.label(
-                                    RichText::new(format!("待機 {}s", req.elapsed_secs()))
+                                    RichText::new(format!("{}s", req.elapsed_secs()))
+                                        .small()
                                         .monospace()
                                         .color(Color32::from_rgb(240, 200, 100)),
                                 );
@@ -1208,7 +1213,7 @@ fn render_pending_queue_tab(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         if ui
-                                            .button(
+                                            .small_button(
                                                 RichText::new("却下")
                                                     .color(Color32::from_rgb(245, 110, 110)),
                                             )
@@ -1220,7 +1225,7 @@ fn render_pending_queue_tab(
                                             });
                                         }
                                         if ui
-                                            .button(
+                                            .small_button(
                                                 RichText::new("承認")
                                                     .color(Color32::from_rgb(100, 230, 145))
                                                     .strong(),
@@ -1235,21 +1240,14 @@ fn render_pending_queue_tab(
                                     },
                                 );
                             });
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(&req.target).monospace());
-                            ui.label(
-                                RichText::new(format!("site: {}", req.site_key))
-                                    .small()
-                                    .monospace()
-                                    .color(Color32::GRAY),
-                            );
+                            ui.label(RichText::new(&req.target).small().monospace());
                         });
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                 }
             });
     });
 
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 
     let selected: Option<&PendingApprovalInfo> = state
         .selected_approval_id
@@ -1261,41 +1259,15 @@ fn render_pending_queue_tab(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("詳細レビュー #{} [{}]", req.id, req.kind))
+                    RichText::new(format!("#{} {} — {}", req.id, req.kind, req.target))
                         .strong()
+                        .monospace()
                         .color(Color32::from_rgb(255, 215, 100)),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{} JST", format_jst_hms(req.created_at_secs)))
-                            .monospace()
-                            .color(Color32::GRAY),
-                    );
-                });
             });
+            ui.label(RichText::new(&req.reason).small().color(Color32::GRAY));
 
-            ui.add_space(4.0);
-            egui::Grid::new("approval_meta_grid")
-                .striped(true)
-                .num_columns(2)
-                .spacing([12.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Target").color(Color32::GRAY));
-                    ui.label(RichText::new(&req.target).monospace());
-                    ui.end_row();
-                    ui.label(RichText::new("Reason").color(Color32::GRAY));
-                    ui.label(&req.reason);
-                    ui.end_row();
-                    ui.label(RichText::new("Scope").color(Color32::GRAY));
-                    ui.label(
-                        RichText::new(&req.scope_brief)
-                            .monospace()
-                            .color(Color32::from_rgb(160, 200, 240)),
-                    );
-                    ui.end_row();
-                });
-
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui
                     .button(
@@ -1324,11 +1296,11 @@ fn render_pending_queue_tab(
                     });
                 }
             });
-        });
 
-        ui.add_space(8.0);
-        section_card(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+
             ui.push_id("approval_diff_scroll", |ui| {
                 ScrollArea::both()
                     .auto_shrink([false, false])
@@ -1348,18 +1320,14 @@ fn render_pending_queue_tab(
 }
 
 fn render_guardrail_events_tab(ui: &mut egui::Ui, view: &BridgeView) {
-    if view.approval_events.is_empty() {
-        section_card(ui, |ui| {
-            ui.set_width(ui.available_width());
+    section_card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if view.approval_events.is_empty() {
             ui.label(
                 RichText::new("まだガードレール判定イベントはありません。").color(Color32::GRAY),
             );
-        });
-        return;
-    }
-
-    section_card(ui, |ui| {
-        ui.set_width(ui.available_width());
+            return;
+        }
         ui.push_id("guardrail_events_scroll", |ui| {
             ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -1367,7 +1335,7 @@ fn render_guardrail_events_tab(ui: &mut egui::Ui, view: &BridgeView) {
                     egui::Grid::new("guardrail_events_grid")
                         .striped(true)
                         .num_columns(4)
-                        .spacing([12.0, 8.0])
+                        .spacing([10.0, 6.0])
                         .show(ui, |ui| {
                             ui.label(RichText::new("時刻").strong());
                             ui.label(RichText::new("判定").strong());
@@ -1414,7 +1382,7 @@ fn render_guardrail_events_tab(ui: &mut egui::Ui, view: &BridgeView) {
 }
 
 // ============================================================================
-// 中央ペイン：6タブ（ダッシュボード / ライブログ / AI出力スタジオ / SQLite履歴 / Tier-1 / 2層ロック）
+// 中央ペイン（上部ヘッダーにタブを統合したためフル領域で各画面を描画）
 // ============================================================================
 
 pub fn render_center_panel(
@@ -1423,72 +1391,6 @@ pub fn render_center_panel(
     state: &mut UiState,
     bridge: &GuiBridge,
 ) {
-    ui.add_space(4.0);
-    let accent = Color32::from_rgb(70, 155, 245);
-    let studio_accent = Color32::from_rgb(190, 130, 250);
-    let live_log_count = view
-        .swarm
-        .as_ref()
-        .map(|s| s.recent_logs.len())
-        .unwrap_or(0);
-    let studio_count = studio::count_available_artifacts(view, &state.studio);
-
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-        if tab_button(
-            ui,
-            state.center_tab == CenterTab::Dashboard,
-            "ダッシュボード",
-            accent,
-        ) {
-            state.center_tab = CenterTab::Dashboard;
-        }
-        if tab_button(
-            ui,
-            state.center_tab == CenterTab::LiveStream,
-            &format!("ライブログ ({live_log_count})"),
-            accent,
-        ) {
-            state.center_tab = CenterTab::LiveStream;
-        }
-        if tab_button(
-            ui,
-            state.center_tab == CenterTab::OutputStudio,
-            &format!("AI 出力スタジオ ({studio_count})"),
-            studio_accent,
-        ) {
-            state.center_tab = CenterTab::OutputStudio;
-        }
-        if tab_button(
-            ui,
-            state.center_tab == CenterTab::RunHistory,
-            &format!("SQLite 履歴 & Rollback ({})", view.history_entries.len()),
-            accent,
-        ) {
-            state.center_tab = CenterTab::RunHistory;
-        }
-        if tab_button(
-            ui,
-            state.center_tab == CenterTab::Tier1Grants,
-            &format!("Tier-1 降格キャッシュ ({})", view.tier1_grants.len()),
-            accent,
-        ) {
-            state.center_tab = CenterTab::Tier1Grants;
-        }
-        if tab_button(
-            ui,
-            state.center_tab == CenterTab::PolicyInspector,
-            "2層ロック & ティア検証",
-            accent,
-        ) {
-            state.center_tab = CenterTab::PolicyInspector;
-        }
-    });
-
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(6.0);
-
     match state.center_tab {
         CenterTab::Dashboard => render_center_dashboard(ui, view, state, bridge),
         CenterTab::LiveStream => render_center_live_stream(ui, view, state, bridge),
@@ -1496,8 +1398,7 @@ pub fn render_center_panel(
             studio::render_output_studio_tab(ui, view, &mut state.studio, bridge)
         }
         CenterTab::RunHistory => render_center_run_history(ui, view, state, bridge),
-        CenterTab::Tier1Grants => render_center_tier1_grants(ui, view, state, bridge),
-        CenterTab::PolicyInspector => render_center_policy_inspector(ui, view, state, bridge),
+        CenterTab::SecurityAndPolicy => render_center_security_and_policy(ui, view, state, bridge),
     }
 }
 
@@ -1531,7 +1432,7 @@ fn render_center_dashboard(
                         ),
                         None => (
                             "Ready (未起動)",
-                            "タスク投入で自動開始",
+                            "F2 またはプリセットで開始",
                             Color32::from_rgb(180, 195, 218),
                         ),
                     };
@@ -1581,42 +1482,36 @@ fn render_center_dashboard(
                 });
 
                 ui.add_space(10.0);
-
                 render_telemetry_bar_panel(ui, view.swarm.as_ref(), view, state);
-
                 ui.add_space(10.0);
 
                 if let Some(snap) = &view.swarm {
                     section_card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(ui.available_width(), 28.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                aligned_label(
-                                    ui,
-                                    &format!(
-                                        "現在のロール編成 & サブタスク進捗表 ({} 件 | Run: {})",
-                                        snap.subtasks.len(),
-                                        snap.run_id
-                                    ),
-                                    Color32::WHITE,
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button("AI 出力スタジオを開く →").clicked() {
-                                            state.center_tab = CenterTab::OutputStudio;
-                                        }
-                                        if ui.button("ライブログを開く →").clicked() {
-                                            state.center_tab = CenterTab::LiveStream;
-                                        }
-                                    },
-                                );
-                            },
-                        );
+                        ui.horizontal(|ui| {
+                            aligned_label(
+                                ui,
+                                &format!(
+                                    "現在のロール編成 & サブタスク進捗表 ({} 件 | Run: {})",
+                                    snap.subtasks.len(),
+                                    snap.run_id
+                                ),
+                                Color32::WHITE,
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("AI 出力スタジオ →").clicked() {
+                                        state.center_tab = CenterTab::OutputStudio;
+                                    }
+                                    if ui.button("ライブログ →").clicked() {
+                                        state.center_tab = CenterTab::LiveStream;
+                                    }
+                                },
+                            );
+                        });
 
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                         ui.separator();
                         ui.add_space(6.0);
 
@@ -1624,19 +1519,19 @@ fn render_center_dashboard(
                             let msg = if snap.in_flight_planners > 0 {
                                 "コーディネーターがゴールを専門ロールへ細分化しています..."
                             } else {
-                                "現在サブタスクはありません。上部の入力欄から新しいゴールを追加できます。"
+                                "現在サブタスクはありません。右上の「＋ タスク投入 (F2)」から新しいゴールを追加できます。"
                             };
                             ui.label(RichText::new(msg).color(Color32::from_rgb(160, 185, 215)));
                         } else {
                             egui::Grid::new("dashboard_subtasks_table")
                                 .striped(true)
                                 .num_columns(6)
-                                .spacing([16.0, 8.0])
+                                .spacing([16.0, 7.0])
                                 .show(ui, |ui| {
                                     ui.label(RichText::new("ID").strong());
                                     ui.label(RichText::new("専門ロール").strong());
                                     ui.label(RichText::new("状態").strong());
-                                    ui.label(RichText::new("ステップ / ツール").strong());
+                                    ui.label(RichText::new("ステップ").strong());
                                     ui.label(RichText::new("サブタスク概要").strong());
                                     ui.label(RichText::new("操作").strong());
                                     ui.end_row();
@@ -1650,24 +1545,17 @@ fn render_center_dashboard(
                                         );
                                         ui.label(RichText::new(&st.role).strong());
                                         ui.label(RichText::new(badge).color(col).strong());
-                                        let step_str = if st.status == SwarmSubtaskStatus::Running {
-                                            match &st.active_tool {
-                                                Some(t) => format!(
-                                                    "{}/{} ({t})",
-                                                    st.current_step, st.max_steps
-                                                ),
-                                                None => {
-                                                    format!("{}/{}", st.current_step, st.max_steps)
-                                                }
-                                            }
-                                        } else {
-                                            format!("{}/{}", st.current_step, st.max_steps)
-                                        };
-                                        ui.label(RichText::new(step_str).monospace());
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}/{}",
+                                                st.current_step, st.max_steps
+                                            ))
+                                            .monospace(),
+                                        );
                                         let title_prev: String =
-                                            st.title.chars().take(44).collect();
+                                            st.title.chars().take(52).collect();
                                         ui.label(title_prev).on_hover_text(&st.instruction);
-                                        if ui.button("ログ詳細").clicked() {
+                                        if ui.small_button("ログ詳細").clicked() {
                                             state.selected_subtask_id = Some(st.id);
                                             state.filter_logs_by_subtask = true;
                                             state.center_tab = CenterTab::LiveStream;
@@ -1677,17 +1565,16 @@ fn render_center_dashboard(
                                 });
                         }
                     });
-
                     ui.add_space(10.0);
                 }
 
                 render_quickstart_and_recent_table(ui, view, state, bridge);
-                ui.add_space(8.0);
+                ui.add_space(6.0);
             });
     });
 }
 
-/// タブ2: ライブログ
+/// タブ2: ライブログ（フルハイト表示）
 fn render_center_live_stream(
     ui: &mut egui::Ui,
     view: &BridgeView,
@@ -1704,10 +1591,13 @@ fn render_center_live_stream(
             );
             ui.add_space(6.0);
             ui.label(
-                "上部のタスク入力欄から指示を投入するか、「セッション開始」を押すと、各専門ロールの思考・ツール呼び出し・出力がここにリアルタイム配信されます。",
+                "右上の「＋ タスク投入 (F2)」から指示を投入すると、各専門ロールの思考・ツール呼び出し・結果がここにリアルタイム配信されます。",
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
+                if ui.button("＋ タスク投入欄を開く (F2)").clicked() {
+                    state.show_composer_drawer = true;
+                }
                 if ui.button("セッション開始").clicked() {
                     bridge.send(GuiAction::StartOrRestartSession {
                         approval_mode: state.draft_approval_mode,
@@ -1715,12 +1605,6 @@ fn render_center_live_stream(
                         max_workers: view.max_workers,
                         model: state.draft_model.clone(),
                     });
-                }
-                if ui.button("AI 出力スタジオを開く →").clicked() {
-                    state.center_tab = CenterTab::OutputStudio;
-                }
-                if ui.button("← ダッシュボードへ戻る").clicked() {
-                    state.center_tab = CenterTab::Dashboard;
                 }
             });
         });
@@ -1730,82 +1614,81 @@ fn render_center_live_stream(
     if let Some(sel_id) = state.selected_subtask_id {
         if let Some(st) = snap.subtasks.iter().find(|s| s.id == sel_id) {
             render_selected_subtask_inspector(ui, st, state);
-            ui.add_space(8.0);
+            ui.add_space(6.0);
         }
     }
 
     section_card(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 30.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                aligned_label(
-                    ui,
-                    &format!(
-                        "リアルタイム実行ログ ({} 件 | rev={})",
-                        snap.recent_logs.len(),
-                        snap.revision
-                    ),
-                    Color32::WHITE,
-                );
-                ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            aligned_label(
+                ui,
+                &format!(
+                    "ライブログ ({} 件 | rev={})",
+                    snap.recent_logs.len(),
+                    snap.revision
+                ),
+                Color32::WHITE,
+            );
+            ui.separator();
 
-                aligned_label(ui, "ロール:", Color32::from_rgb(180, 192, 210));
-                let current_role_label = match state.selected_subtask_id {
-                    Some(id) if state.filter_logs_by_subtask => snap
-                        .subtasks
-                        .iter()
-                        .find(|s| s.id == id)
-                        .map(|s| format!("T{}: {}", s.id, s.role))
-                        .unwrap_or_else(|| format!("T{id}")),
-                    _ => "全ロール表示".to_string(),
-                };
-                ui.push_id("live_role_filter_combo", |ui| {
-                    egui::ComboBox::from_label("")
-                        .selected_text(current_role_label)
-                        .width(165.0)
-                        .show_ui(ui, |ui| {
+            aligned_label(ui, "ロール:", Color32::from_rgb(180, 192, 210));
+            let current_role_label = match state.selected_subtask_id {
+                Some(id) if state.filter_logs_by_subtask => snap
+                    .subtasks
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| format!("T{}: {}", s.id, s.role))
+                    .unwrap_or_else(|| format!("T{id}")),
+                _ => "全ロール表示".to_string(),
+            };
+            ui.push_id("live_role_filter_combo", |ui| {
+                egui::ComboBox::from_label("")
+                    .selected_text(current_role_label)
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(!state.filter_logs_by_subtask, "全ロール表示")
+                            .clicked()
+                        {
+                            state.filter_logs_by_subtask = false;
+                        }
+                        for st in &snap.subtasks {
+                            let is_cur = state.filter_logs_by_subtask
+                                && state.selected_subtask_id == Some(st.id);
                             if ui
-                                .selectable_label(!state.filter_logs_by_subtask, "全ロール表示")
+                                .selectable_label(is_cur, format!("T{}: {}", st.id, st.role))
                                 .clicked()
                             {
-                                state.filter_logs_by_subtask = false;
+                                state.selected_subtask_id = Some(st.id);
+                                state.filter_logs_by_subtask = true;
                             }
-                            for st in &snap.subtasks {
-                                let is_cur = state.filter_logs_by_subtask
-                                    && state.selected_subtask_id == Some(st.id);
-                                if ui
-                                    .selectable_label(is_cur, format!("T{}: {}", st.id, st.role))
-                                    .clicked()
-                                {
-                                    state.selected_subtask_id = Some(st.id);
-                                    state.filter_logs_by_subtask = true;
-                                }
-                            }
-                        });
-                });
+                        }
+                    });
+            });
 
-                ui.separator();
-                aligned_label(ui, "検索:", Color32::from_rgb(180, 192, 210));
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.log_text_filter)
-                        .desired_width(210.0)
-                        .hint_text("ロール名・ツール名・本文..."),
-                );
-                if !state.log_text_filter.is_empty() && ui.button("クリア").clicked() {
-                    state.log_text_filter.clear();
+            ui.separator();
+            aligned_label(ui, "検索:", Color32::from_rgb(180, 192, 210));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.log_text_filter)
+                    .desired_width(200.0)
+                    .hint_text("ロール名・ツール名・本文..."),
+            );
+            if !state.log_text_filter.is_empty() && ui.small_button("クリア").clicked() {
+                state.log_text_filter.clear();
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("＋ 追加投入 (F2)").clicked() {
+                    state.show_composer_drawer = !state.show_composer_drawer;
                 }
+                ui.checkbox(&mut state.auto_scroll_logs, "末尾追従");
+            });
+        });
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.checkbox(&mut state.auto_scroll_logs, "末尾追従");
-                });
-            },
-        );
-
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.separator();
-        ui.add_space(6.0);
+        ui.add_space(4.0);
 
         let q_low = state.log_text_filter.trim().to_ascii_lowercase();
 
@@ -1825,7 +1708,7 @@ fn render_center_live_stream(
                         .spacing([14.0, 6.0])
                         .show(ui, |ui| {
                             ui.label(RichText::new("時刻").strong());
-                            ui.label(RichText::new("担当ロール (クリックで詳細)").strong());
+                            ui.label(RichText::new("担当ロール").strong());
                             ui.label(RichText::new("種別").strong());
                             ui.label(RichText::new("メッセージ").strong());
                             ui.end_row();
@@ -1899,7 +1782,6 @@ fn render_center_live_stream(
     });
 }
 
-/// ダッシュボード内のプリセット＆直近履歴サマリーカード
 fn render_quickstart_and_recent_table(
     ui: &mut egui::Ui,
     view: &BridgeView,
@@ -1911,12 +1793,12 @@ fn render_quickstart_and_recent_table(
         ui.horizontal_wrapped(|ui| {
             aligned_label(
                 ui,
-                "ワンクリック入力プリセット:",
+                "クイック起動プリセット:",
                 Color32::from_rgb(200, 212, 230),
             );
             if ui
                 .button("純粋計算テスト (無条件 Tier-1)")
-                .on_hover_text("承認待ちなしで即完了する統計計算タスクを入力欄へセットします")
+                .on_hover_text("承認待ちなしで即完了する統計計算タスクを入力ドロワーへセットします")
                 .clicked()
             {
                 state.quick_mode = true;
@@ -1924,30 +1806,31 @@ fn render_quickstart_and_recent_table(
                 state.task_input =
                     "12, 18, 25, 30, 42 の平均・分散・標準偏差を eval_pure で計算して日本語で簡潔に報告して"
                         .to_string();
+                state.show_composer_drawer = true;
             }
             if ui
                 .button("並列ロール編成 & Rustテスト作成")
-                .on_hover_text("複数ロールへの自動分割と Tier-2 Diff 承認を試すタスクをセットします")
+                .on_hover_text("複数ロールへの自動分割と Tier-2 Diff 承認を試すタスクを入力ドロワーへセットします")
                 .clicked()
             {
                 state.quick_mode = false;
                 state.task_input =
                     "examples/demo_calc に四則演算ライブラリと単体テストを作成し、cargo test --manifest-path examples/demo_calc/Cargo.toml で検証して"
                         .to_string();
+                state.show_composer_drawer = true;
             }
             if ui
                 .button(
-                    RichText::new("ツリー・グラフ / イラスト生成スタジオ →")
+                    RichText::new("AI 出力スタジオを開く →")
                         .color(Color32::from_rgb(215, 175, 255)),
                 )
-                .on_hover_text("Mermaid ツリー、SVG イラスト、マンデルブロ画像などの描画キャンバスを開きます")
                 .clicked()
             {
                 state.center_tab = CenterTab::OutputStudio;
             }
         });
 
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         ui.separator();
         ui.add_space(6.0);
 
@@ -1958,20 +1841,18 @@ fn render_quickstart_and_recent_table(
                 Color32::WHITE,
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("全履歴・Rollback タブを開く →").clicked() {
+                if ui.button("全履歴・Rollback 画面へ →").clicked() {
                     state.center_tab = CenterTab::RunHistory;
                 }
             });
         });
 
-        ui.add_space(6.0);
+        ui.add_space(4.0);
 
         if view.history_entries.is_empty() {
             ui.label(
-                RichText::new(
-                    "まだ実行履歴はありません。上のプリセットまたは入力欄からタスクを投入してください。",
-                )
-                .color(Color32::GRAY),
+                RichText::new("まだ実行履歴はありません。右上の「＋ タスク投入 (F2)」またはプリセットから開始できます。")
+                    .color(Color32::GRAY),
             );
             return;
         }
@@ -1979,7 +1860,7 @@ fn render_quickstart_and_recent_table(
         egui::Grid::new("dashboard_recent_runs_table")
             .striped(true)
             .num_columns(5)
-            .spacing([16.0, 8.0])
+            .spacing([16.0, 7.0])
             .show(ui, |ui| {
                 ui.label(RichText::new("Run ID").strong());
                 ui.label(RichText::new("状態").strong());
@@ -2005,9 +1886,9 @@ fn render_quickstart_and_recent_table(
                         .monospace(),
                     );
                     let task_prev: String =
-                        entry.task.replace('\n', " ").chars().take(48).collect();
+                        entry.task.replace('\n', " ").chars().take(54).collect();
                     ui.label(task_prev).on_hover_text(&entry.task);
-                    if ui.button("Diff / ログ").clicked() {
+                    if ui.small_button("Diff / ログ").clicked() {
                         bridge.send(GuiAction::InspectRun(entry.id.clone()));
                         state.center_tab = CenterTab::RunHistory;
                     }
@@ -2017,7 +1898,6 @@ fn render_quickstart_and_recent_table(
     });
 }
 
-/// ダッシュボード中段の進捗バー＆推移スパークライン
 fn render_telemetry_bar_panel(
     ui: &mut egui::Ui,
     snap: Option<&SwarmSnapshot>,
@@ -2114,7 +1994,7 @@ fn render_telemetry_bar_panel(
                 &state.active_worker_history,
                 0.0_f32,
                 max_scale,
-                40.0_f32,
+                38.0_f32,
                 Color32::from_rgb(80, 185, 255),
                 &max_label,
             );
@@ -2129,7 +2009,7 @@ fn render_telemetry_bar_panel(
                 &state.waiting_approval_history,
                 0.0_f32,
                 max_scale,
-                40.0_f32,
+                38.0_f32,
                 Color32::from_rgb(245, 195, 65),
                 &max_label,
             );
@@ -2138,7 +2018,7 @@ fn render_telemetry_bar_panel(
 }
 
 fn draw_horizontal_bar(ui: &mut egui::Ui, label: &str, ratio: f32, count: usize, color: Color32) {
-    let row_h = 22.0_f32;
+    let row_h = 21.0_f32;
     let total_w = ui.available_width().max(180.0_f32);
     let (row_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, row_h), egui::Sense::hover());
     if !ui.is_rect_visible(row_rect) {
@@ -2146,7 +2026,7 @@ fn draw_horizontal_bar(ui: &mut egui::Ui, label: &str, ratio: f32, count: usize,
     }
 
     let painter = ui.painter();
-    let label_w = 80.0_f32;
+    let label_w = 78.0_f32;
     let count_w = 56.0_f32;
     let bar_w = (total_w - label_w - count_w - 12.0_f32).max(40.0_f32);
 
@@ -2294,29 +2174,23 @@ fn render_selected_subtask_inspector(
                 .color(Color32::from_rgb(140, 205, 255)),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("詳細を閉じる").clicked() {
+                if ui.small_button("閉じる").clicked() {
                     state.selected_subtask_id = None;
                     state.filter_logs_by_subtask = false;
                 }
             });
         });
 
-        ui.add_space(4.0);
-        ui.label(format!("役割指針: {}", st.role_prompt));
-        ui.add_space(4.0);
-
         ui.push_id("subtask_inspector_scroll", |ui| {
-            ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
-                ui.label(RichText::new("【作業指示】").strong());
-                ui.label(RichText::new(&st.instruction).monospace());
+            ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                ui.label(RichText::new(&st.instruction).small().monospace());
                 if !st.summary.trim().is_empty() {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("【実行結果サマリー】")
-                            .strong()
-                            .color(Color32::from_rgb(120, 225, 150)),
+                        RichText::new(format!("結果: {}", st.summary))
+                            .small()
+                            .color(Color32::from_rgb(155, 228, 175)),
                     );
-                    ui.label(&st.summary);
                 }
             });
         });
@@ -2324,7 +2198,7 @@ fn render_selected_subtask_inspector(
 }
 
 // ============================================================================
-// SQLite 履歴 & Rollback / Tier-1 降格キャッシュ / 2層ロック & ティア検証タブ
+// タブ4: SQLite 履歴 & Rollback（左右マスター・ディテール分割でフルハイト Diff 表示）
 // ============================================================================
 
 fn render_center_run_history(
@@ -2333,82 +2207,83 @@ fn render_center_run_history(
     state: &mut UiState,
     bridge: &GuiBridge,
 ) {
-    section_card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        if !view.db_stats_line.is_empty() {
-            ui.label(
-                RichText::new(&view.db_stats_line)
-                    .monospace()
-                    .color(Color32::from_rgb(150, 205, 250)),
-            );
-            ui.add_space(6.0);
-        }
-
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 30.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                aligned_label(ui, "横断検索:", Color32::from_rgb(185, 196, 214));
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut state.history_search)
-                        .desired_width(240.0)
-                        .hint_text("タスク・変更パス・コマンド..."),
-                );
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-
-                ui.add_space(6.0);
-                aligned_label(ui, "状態:", Color32::from_rgb(185, 196, 214));
-                ui.push_id("hist_status_combo", |ui| {
-                    egui::ComboBox::from_label("")
-                        .selected_text(&state.history_status_filter)
-                        .width(120.0)
-                        .show_ui(ui, |ui| {
-                            for st in ["all", "completed", "failed", "running", "legacy"] {
-                                ui.selectable_value(
-                                    &mut state.history_status_filter,
-                                    st.to_string(),
-                                    st,
-                                );
-                            }
+    // 左カラム: 検索・フィルタ・Run ID リスト
+    egui::SidePanel::left("history_master_list_panel")
+        .resizable(true)
+        .default_width(350.0)
+        .min_width(260.0)
+        .max_width(540.0)
+        .frame(egui::Frame::none())
+        .show_inside(ui, |ui| {
+            section_card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 68.0_f32).max(100.0_f32);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut state.history_search)
+                            .desired_width(w)
+                            .hint_text("タスク・パス・コマンド検索..."),
+                    );
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.button("検索").clicked() || enter {
+                        bridge.send(GuiAction::RefreshHistory {
+                            search_query: state.history_search.clone(),
+                            status_filter: state.history_status_filter.clone(),
                         });
+                    }
                 });
 
-                if ui.button("検索 / 更新").clicked() || enter {
-                    bridge.send(GuiAction::RefreshHistory {
-                        search_query: state.history_search.clone(),
-                        status_filter: state.history_status_filter.clone(),
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("状態:").small());
+                    ui.push_id("hist_status_combo", |ui| {
+                        egui::ComboBox::from_label("")
+                            .selected_text(&state.history_status_filter)
+                            .width(115.0)
+                            .show_ui(ui, |ui| {
+                                for st in ["all", "completed", "failed", "running", "legacy"] {
+                                    if ui
+                                        .selectable_value(
+                                            &mut state.history_status_filter,
+                                            st.to_string(),
+                                            st,
+                                        )
+                                        .clicked()
+                                    {
+                                        bridge.send(GuiAction::RefreshHistory {
+                                            search_query: state.history_search.clone(),
+                                            status_filter: state.history_status_filter.clone(),
+                                        });
+                                    }
+                                }
+                            });
                     });
+                });
+
+                if !view.db_stats_line.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(&view.db_stats_line)
+                            .small()
+                            .color(Color32::from_rgb(145, 190, 235)),
+                    );
                 }
-            },
-        );
 
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(6.0);
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
 
-        ui.push_id("history_list_scroll", |ui| {
-            ScrollArea::vertical()
-                .max_height(220.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    if view.history_entries.is_empty() {
-                        ui.label(
-                            RichText::new("一致する実行ログはありません。").color(Color32::GRAY),
-                        );
-                        return;
-                    }
-                    egui::Grid::new("history_table")
-                        .striped(true)
-                        .num_columns(5)
-                        .spacing([16.0, 8.0])
+                ui.push_id("history_list_scroll", |ui| {
+                    ScrollArea::vertical()
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.label(RichText::new("Run ID").strong());
-                            ui.label(RichText::new("状態").strong());
-                            ui.label(RichText::new("モード").strong());
-                            ui.label(RichText::new("Turns / Prop").strong());
-                            ui.label(RichText::new("タスク").strong());
-                            ui.end_row();
-
+                            if view.history_entries.is_empty() {
+                                ui.label(
+                                    RichText::new("一致する実行ログはありません。")
+                                        .color(Color32::GRAY),
+                                );
+                                return;
+                            }
                             for entry in &view.history_entries {
                                 let is_sel =
                                     view.selected_run_id.as_deref() == Some(entry.id.as_str());
@@ -2418,133 +2293,204 @@ fn render_center_run_history(
                                     "running" => Color32::from_rgb(95, 180, 255),
                                     _ => Color32::GRAY,
                                 };
-                                if ui
-                                    .selectable_label(
-                                        is_sel,
-                                        RichText::new(&entry.id).monospace().strong(),
-                                    )
-                                    .clicked()
-                                {
+                                let bg = if is_sel {
+                                    Color32::from_rgb(38, 56, 84)
+                                } else {
+                                    Color32::from_rgb(32, 38, 49)
+                                };
+                                let border = if is_sel {
+                                    Stroke::new(1.5_f32, Color32::from_rgb(95, 175, 255))
+                                } else {
+                                    Stroke::new(1.0_f32, Color32::from_rgb(54, 66, 84))
+                                };
+
+                                let resp = egui::Frame::none()
+                                    .fill(bg)
+                                    .stroke(border)
+                                    .rounding(egui::Rounding::same(6.0_f32))
+                                    .inner_margin(egui::Margin::symmetric(10.0_f32, 7.0_f32))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(&entry.id).monospace().strong());
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(&entry.status)
+                                                            .small()
+                                                            .monospace()
+                                                            .color(st_color),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        let task_prev: String = entry
+                                            .task
+                                            .replace('\n', " ")
+                                            .chars()
+                                            .take(42)
+                                            .collect();
+                                        ui.label(
+                                            RichText::new(task_prev)
+                                                .small()
+                                                .color(Color32::from_rgb(190, 202, 220)),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "turns={} | proposals={}/{}",
+                                                entry.turn_count,
+                                                entry.proposal_applied,
+                                                entry.proposal_total
+                                            ))
+                                            .small()
+                                            .monospace()
+                                            .color(Color32::GRAY),
+                                        );
+                                    })
+                                    .response
+                                    .interact(egui::Sense::click());
+
+                                if resp.clicked() {
                                     state.confirm_rollback_id = None;
                                     bridge.send(GuiAction::InspectRun(entry.id.clone()));
                                 }
-                                ui.label(RichText::new(&entry.status).color(st_color).monospace());
-                                ui.label(
-                                    RichText::new(&entry.mode).monospace().color(Color32::GRAY),
-                                );
-                                let resume_tag = if entry.resume_count > 0 {
-                                    format!(" r={}", entry.resume_count)
-                                } else {
-                                    String::new()
-                                };
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} | {}/{}{}",
-                                        entry.turn_count,
-                                        entry.proposal_applied,
-                                        entry.proposal_total,
-                                        resume_tag
-                                    ))
-                                    .monospace(),
-                                );
-                                let task_prev: String =
-                                    entry.task.replace('\n', " ").chars().take(54).collect();
-                                ui.label(task_prev).on_hover_text(&entry.task);
-                                ui.end_row();
+                                ui.add_space(5.0);
                             }
                         });
                 });
+            });
         });
-    });
 
-    ui.add_space(8.0);
+    // 右メイン領域: フルハイト Unified Diff / Markdown ログ & Rollback
+    egui::CentralPanel::default()
+        .frame(egui::Frame::none())
+        .show_inside(ui, |ui| {
+            section_card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let Some(sel_id) = &view.selected_run_id else {
+                    ui.set_min_height(ui.available_height().max(240.0));
+                    ui.label(
+                        RichText::new(
+                            "左の一覧から Run ID をクリックすると、ここにフルハイトで Unified Diff・実行ログ・Rollback 操作を表示します。",
+                        )
+                        .color(Color32::GRAY),
+                    );
+                    return;
+                };
 
-    let Some(sel_id) = &view.selected_run_id else {
-        section_card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(
-                    "上の表から Run ID をクリックすると、Unified Diff・実行ログ・Rollback 操作を表示します。",
-                )
-                .color(Color32::GRAY),
-            );
-        });
-        return;
-    };
+                let accent = Color32::from_rgb(70, 155, 245);
+                ui.horizontal_wrapped(|ui| {
+                    aligned_label(ui, &format!("Run: {sel_id}"), Color32::WHITE);
+                    ui.separator();
+                    if tab_button(
+                        ui,
+                        state.history_detail_tab == HistoryDetailTab::UnifiedDiff,
+                        "Unified Diff / 提案",
+                        accent,
+                    ) {
+                        state.history_detail_tab = HistoryDetailTab::UnifiedDiff;
+                    }
+                    if tab_button(
+                        ui,
+                        state.history_detail_tab == HistoryDetailTab::MarkdownLog,
+                        "Markdown 実行ログ",
+                        accent,
+                    ) {
+                        state.history_detail_tab = HistoryDetailTab::MarkdownLog;
+                    }
+                    if ui
+                        .button("スタジオで図解抽出 →")
+                        .on_hover_text("このログ内の Mermaid ツリーや SVG イラストを AI 出力スタジオで描画します")
+                        .clicked()
+                    {
+                        state.center_tab = CenterTab::OutputStudio;
+                    }
 
-    section_card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let accent = Color32::from_rgb(70, 155, 245);
-        ui.horizontal_wrapped(|ui| {
-            aligned_label(ui, &format!("選択中: {sel_id}"), Color32::WHITE);
-            ui.separator();
-            if tab_button(
-                ui,
-                state.history_detail_tab == HistoryDetailTab::UnifiedDiff,
-                "Unified Diff / 提案",
-                accent,
-            ) {
-                state.history_detail_tab = HistoryDetailTab::UnifiedDiff;
-            }
-            if tab_button(
-                ui,
-                state.history_detail_tab == HistoryDetailTab::MarkdownLog,
-                "Markdown 実行ログ",
-                accent,
-            ) {
-                state.history_detail_tab = HistoryDetailTab::MarkdownLog;
-            }
-            if ui
-                .button("スタジオで図解抽出 →")
-                .on_hover_text("この Run のログに含まれる Mermaid ツリーや SVG イラストを AI 出力スタジオで描画します")
-                .clicked()
-            {
-                state.center_tab = CenterTab::OutputStudio;
-            }
-            ui.separator();
-            ui.checkbox(&mut state.rollback_force, "force");
-
-            if state.confirm_rollback_id.as_deref() == Some(sel_id.as_str()) {
-                aligned_label(ui, "復元しますか？", Color32::from_rgb(255, 200, 90));
-                if ui
-                    .button(
-                        RichText::new("実行する")
-                            .color(Color32::from_rgb(250, 110, 110))
-                            .strong(),
-                    )
-                    .clicked()
-                {
-                    bridge.send(GuiAction::RollbackRun {
-                        run_id: sel_id.clone(),
-                        force: state.rollback_force,
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if state.confirm_rollback_id.as_deref() == Some(sel_id.as_str()) {
+                            if ui.button("キャンセル").clicked() {
+                                state.confirm_rollback_id = None;
+                            }
+                            if ui
+                                .button(
+                                    RichText::new("復元を実行")
+                                        .color(Color32::from_rgb(250, 110, 110))
+                                        .strong(),
+                                )
+                                .clicked()
+                            {
+                                bridge.send(GuiAction::RollbackRun {
+                                    run_id: sel_id.clone(),
+                                    force: state.rollback_force,
+                                });
+                                state.confirm_rollback_id = None;
+                            }
+                            aligned_label(ui, "復元しますか？", Color32::from_rgb(255, 200, 90));
+                        } else if ui.button("Rollback").clicked() {
+                            state.confirm_rollback_id = Some(sel_id.clone());
+                        }
+                        ui.checkbox(&mut state.rollback_force, "force");
                     });
-                    state.confirm_rollback_id = None;
-                }
-                if ui.button("キャンセル").clicked() {
-                    state.confirm_rollback_id = None;
-                }
-            } else if ui.button("この Run を Rollback").clicked() {
-                state.confirm_rollback_id = Some(sel_id.clone());
-            }
-        });
-
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        ui.push_id("history_detail_scroll", |ui| {
-            ScrollArea::both()
-                .auto_shrink([false, false])
-                .show(ui, |ui| match state.history_detail_tab {
-                    HistoryDetailTab::UnifiedDiff => {
-                        render_colored_diff(ui, &view.selected_run_diff);
-                    }
-                    HistoryDetailTab::MarkdownLog => {
-                        ui.label(RichText::new(&view.selected_run_markdown).monospace());
-                    }
                 });
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.push_id("history_detail_scroll", |ui| {
+                    ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| match state.history_detail_tab {
+                            HistoryDetailTab::UnifiedDiff => {
+                                render_colored_diff(ui, &view.selected_run_diff);
+                            }
+                            HistoryDetailTab::MarkdownLog => {
+                                ui.label(RichText::new(&view.selected_run_markdown).monospace());
+                            }
+                        });
+                });
+            });
         });
+}
+
+// ============================================================================
+// タブ5: ガードレール & 権限（Tier-1 降格キャッシュ + 2層ロック & ティア事前検証を統合）
+// ============================================================================
+
+fn render_center_security_and_policy(
+    ui: &mut egui::Ui,
+    view: &BridgeView,
+    state: &mut UiState,
+    bridge: &GuiBridge,
+) {
+    let accent = Color32::from_rgb(70, 155, 245);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if tab_button(
+            ui,
+            state.security_sub_tab == SecuritySubTab::Tier1Grants,
+            &format!("Tier-1 降格キャッシュ管理 ({} 件)", view.tier1_grants.len()),
+            accent,
+        ) {
+            state.security_sub_tab = SecuritySubTab::Tier1Grants;
+        }
+        if tab_button(
+            ui,
+            state.security_sub_tab == SecuritySubTab::PolicyInspector,
+            "2層不変ロック & 3段階ティア事前検証",
+            accent,
+        ) {
+            state.security_sub_tab = SecuritySubTab::PolicyInspector;
+        }
     });
+
+    ui.add_space(6.0);
+
+    match state.security_sub_tab {
+        SecuritySubTab::Tier1Grants => render_center_tier1_grants(ui, view, state, bridge),
+        SecuritySubTab::PolicyInspector => render_center_policy_inspector(ui, view, state, bridge),
+    }
 }
 
 fn render_center_tier1_grants(
@@ -2555,41 +2501,33 @@ fn render_center_tier1_grants(
 ) {
     section_card(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 30.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                aligned_label(
-                    ui,
-                    &format!("外部承認DB: {}", view.grant_db_path),
-                    Color32::from_rgb(150, 205, 250),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("再読込").clicked() {
-                        bridge.send(GuiAction::RefreshTier1Grants);
-                    }
-                });
-            },
-        );
+        ui.horizontal_wrapped(|ui| {
+            aligned_label(ui, "フィルタ:", Color32::from_rgb(185, 196, 214));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.grant_filter)
+                    .desired_width(260.0)
+                    .hint_text("箇所ID・ファイル名・コマンド..."),
+            );
+            if !state.grant_filter.is_empty() && ui.small_button("クリア").clicked() {
+                state.grant_filter.clear();
+            }
+
+            ui.separator();
+            ui.label(
+                RichText::new(format!("承認DB: {}", view.grant_db_path))
+                    .small()
+                    .monospace()
+                    .color(Color32::from_rgb(150, 205, 250)),
+            );
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("再読込").clicked() {
+                    bridge.send(GuiAction::RefreshTier1Grants);
+                }
+            });
+        });
 
         ui.add_space(6.0);
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 30.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                aligned_label(ui, "フィルタ:", Color32::from_rgb(185, 196, 214));
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.grant_filter)
-                        .desired_width(280.0)
-                        .hint_text("箇所ID・ファイル名・コマンド..."),
-                );
-                if !state.grant_filter.is_empty() && ui.button("クリア").clicked() {
-                    state.grant_filter.clear();
-                }
-            },
-        );
-
-        ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
 
@@ -2647,7 +2585,7 @@ fn render_center_tier1_grants(
                                     g.code_sha256, g.input_sha256
                                 ));
                                 if ui
-                                    .button(
+                                    .small_button(
                                         RichText::new("Tier-2へ戻す")
                                             .color(Color32::from_rgb(245, 130, 110)),
                                     )
@@ -2682,11 +2620,11 @@ fn render_center_policy_inspector(
 
         egui::Grid::new("policy_check_grid")
             .num_columns(3)
-            .spacing([12.0, 8.0])
+            .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 aligned_label(ui, "Command", Color32::from_rgb(185, 196, 214));
                 ui.add(
-                    egui::TextEdit::singleline(&mut state.policy_cmd_input).desired_width(380.0),
+                    egui::TextEdit::singleline(&mut state.policy_cmd_input).desired_width(420.0),
                 );
                 if ui.button("コマンド判定").clicked() {
                     bridge.send(GuiAction::CheckCommandPolicy(
@@ -2697,7 +2635,7 @@ fn render_center_policy_inspector(
 
                 aligned_label(ui, "Write Path", Color32::from_rgb(185, 196, 214));
                 ui.add(
-                    egui::TextEdit::singleline(&mut state.policy_write_input).desired_width(380.0),
+                    egui::TextEdit::singleline(&mut state.policy_write_input).desired_width(420.0),
                 );
                 if ui.button("書込パス判定").clicked() {
                     bridge.send(GuiAction::CheckWritePolicy(
