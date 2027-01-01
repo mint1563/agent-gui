@@ -1,11 +1,11 @@
+# config.toml の [ollama] セクション調整例
 [ollama]
 base_url = "http://127.0.0.1:11434"
-# CPU推論やVRAM不足時は gemma4:e2b（約2倍高速）や qwen2.5-coder:7b 等への変更も有効
 model = "gemma4:e4b"
-timeout_secs = 604800
-stream_idle_timeout_secs = 604800
+timeout_secs = 1800
+stream_idle_timeout_secs = 300
 temperature = 0.2
-num_ctx = 8192
+num_ctx = 4096
 
 [agent]
 # 操作対象とするワークスペース（既存プロジェクトを対象にする場合は "D:/agent" 等へ変更可能）

@@ -1,6 +1,7 @@
 mod app;
 mod bridge;
 mod panels;
+mod studio;
 
 use app::AgentGuiApp;
 use eframe::egui;
@@ -62,7 +63,6 @@ fn install_japanese_fonts(ctx: &egui::Context) {
     if cfg!(target_os = "windows") {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
         let fonts_dir = PathBuf::from(windir).join("Fonts");
-        // BIZ UDGothic / メイリオ はグレースケール描画でも輪郭がくっきりし、上下余白のバランスが良好
         for file in [
             "BIZ-UDGothicR.ttc",
             "meiryo.ttc",
@@ -131,7 +131,6 @@ fn install_japanese_fonts(ctx: &egui::Context) {
         .font_data
         .insert("jp_mono".to_string(), mono_data.into());
 
-    // 先頭 (index 0) に挿入することで、英数字・括弧・スラッシュと日本語を同一フォント・同一ベースラインで描画する
     if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         prop.insert(0, "jp_prop".to_string());
     }

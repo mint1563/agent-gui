@@ -1,4 +1,5 @@
 use crate::bridge::{format_jst_datetime, format_jst_hms, BridgeView, GuiAction, GuiBridge};
+use crate::studio::{self, StudioState};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, ScrollArea, Stroke, Vec2};
 use ollama_agent_rs::prelude::{
     ApprovalEventKind, ApprovalMode, PendingApprovalInfo, SwarmSnapshot, SwarmSubtaskStatus,
@@ -12,6 +13,7 @@ const MAX_TELEMETRY_SAMPLES: usize = 60;
 pub enum CenterTab {
     Dashboard,
     LiveStream,
+    OutputStudio,
     RunHistory,
     Tier1Grants,
     PolicyInspector,
@@ -66,6 +68,7 @@ pub struct UiState {
     pub utilization_history: VecDeque<f32>,
     pub active_worker_history: VecDeque<f32>,
     pub waiting_approval_history: VecDeque<f32>,
+    pub studio: StudioState,
 }
 
 impl Default for UiState {
@@ -108,6 +111,7 @@ impl Default for UiState {
             utilization_history: init_util,
             active_worker_history: init_active,
             waiting_approval_history: init_wait,
+            studio: StudioState::default(),
         }
     }
 }
@@ -652,7 +656,9 @@ fn submit_task_from_bar(state: &mut UiState, bridge: &GuiBridge) {
         bridge.send(GuiAction::AddGoal(text));
     }
     state.task_input.clear();
-    state.center_tab = CenterTab::LiveStream;
+    if state.center_tab != CenterTab::OutputStudio {
+        state.center_tab = CenterTab::LiveStream;
+    }
 }
 
 // ============================================================================
@@ -660,7 +666,6 @@ fn submit_task_from_bar(state: &mut UiState, bridge: &GuiBridge) {
 // ============================================================================
 
 pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut UiState) {
-    // 下部固定：目盛り線付きワーカー稼働率グラフ（先に領域を確保して重なりを防止）
     egui::TopBottomPanel::bottom("left_utilization_chart")
         .resizable(false)
         .frame(egui::Frame::none())
@@ -812,7 +817,7 @@ pub fn render_left_roles_panel(ui: &mut egui::Ui, view: &BridgeView, state: &mut
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "上部の入力欄からタスクを投入すると、コーディネーターが自動で専門ロールを編成し、ここに進捗カードが並びます。",
+                            "上部の入力欄または「AI 出力スタジオ」からタスクを投入すると、自動で専門ロールを編成して実行します。",
                         )
                         .color(Color32::from_rgb(158, 172, 192)),
                     );
@@ -965,7 +970,9 @@ fn render_subtask_card(ui: &mut egui::Ui, st: &SwarmSubtaskView, state: &mut UiS
                         .clicked()
                     {
                         state.selected_subtask_id = Some(st.id);
-                        state.center_tab = CenterTab::LiveStream;
+                        if state.center_tab != CenterTab::OutputStudio {
+                            state.center_tab = CenterTab::LiveStream;
+                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         status_pill(ui, border_color, badge_text, st.status.as_str());
@@ -1407,7 +1414,7 @@ fn render_guardrail_events_tab(ui: &mut egui::Ui, view: &BridgeView) {
 }
 
 // ============================================================================
-// 中央ペイン：5タブ（ダッシュボード / ライブログ / SQLite履歴 / Tier-1管理 / 2層ロック）
+// 中央ペイン：6タブ（ダッシュボード / ライブログ / AI出力スタジオ / SQLite履歴 / Tier-1 / 2層ロック）
 // ============================================================================
 
 pub fn render_center_panel(
@@ -1418,11 +1425,13 @@ pub fn render_center_panel(
 ) {
     ui.add_space(4.0);
     let accent = Color32::from_rgb(70, 155, 245);
+    let studio_accent = Color32::from_rgb(190, 130, 250);
     let live_log_count = view
         .swarm
         .as_ref()
         .map(|s| s.recent_logs.len())
         .unwrap_or(0);
+    let studio_count = studio::count_available_artifacts(view, &state.studio);
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
@@ -1441,6 +1450,14 @@ pub fn render_center_panel(
             accent,
         ) {
             state.center_tab = CenterTab::LiveStream;
+        }
+        if tab_button(
+            ui,
+            state.center_tab == CenterTab::OutputStudio,
+            &format!("AI 出力スタジオ ({studio_count})"),
+            studio_accent,
+        ) {
+            state.center_tab = CenterTab::OutputStudio;
         }
         if tab_button(
             ui,
@@ -1475,13 +1492,16 @@ pub fn render_center_panel(
     match state.center_tab {
         CenterTab::Dashboard => render_center_dashboard(ui, view, state, bridge),
         CenterTab::LiveStream => render_center_live_stream(ui, view, state, bridge),
+        CenterTab::OutputStudio => {
+            studio::render_output_studio_tab(ui, view, &mut state.studio, bridge)
+        }
         CenterTab::RunHistory => render_center_run_history(ui, view, state, bridge),
         CenterTab::Tier1Grants => render_center_tier1_grants(ui, view, state, bridge),
         CenterTab::PolicyInspector => render_center_policy_inspector(ui, view, state, bridge),
     }
 }
 
-/// タブ1: ダッシュボード（KPIサマリー・進捗グラフ・稼働ロール表・直近履歴表を縦スクロールで整然と表示）
+/// タブ1: ダッシュボード
 fn render_center_dashboard(
     ui: &mut egui::Ui,
     view: &BridgeView,
@@ -1492,7 +1512,6 @@ fn render_center_dashboard(
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // 1. 上段: 4つの大きな KPI サマリー枠
                 ui.columns(4, |cols| {
                     let (st_text, st_sub, st_col) = match &view.swarm {
                         Some(s) if s.finished => (
@@ -1563,12 +1582,10 @@ fn render_center_dashboard(
 
                 ui.add_space(10.0);
 
-                // 2. 中段: サブタスク状態分布バー & 並列ワーカースロット推移グラフ
                 render_telemetry_bar_panel(ui, view.swarm.as_ref(), view, state);
 
                 ui.add_space(10.0);
 
-                // 3. セッション稼働時: 現在の専門ロール & サブタスク進捗テーブル
                 if let Some(snap) = &view.swarm {
                     section_card(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -1588,6 +1605,9 @@ fn render_center_dashboard(
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
+                                        if ui.button("AI 出力スタジオを開く →").clicked() {
+                                            state.center_tab = CenterTab::OutputStudio;
+                                        }
                                         if ui.button("ライブログを開く →").clicked() {
                                             state.center_tab = CenterTab::LiveStream;
                                         }
@@ -1661,14 +1681,13 @@ fn render_center_dashboard(
                     ui.add_space(10.0);
                 }
 
-                // 4. 下段: ワンクリック入力プリセット & 直近の SQLite 実行履歴サマリー表
                 render_quickstart_and_recent_table(ui, view, state, bridge);
                 ui.add_space(8.0);
             });
     });
 }
 
-/// タブ2: ライブログ（画面高さいっぱいにリアルタイムログ表と選択ロール詳細を表示）
+/// タブ2: ライブログ
 fn render_center_live_stream(
     ui: &mut egui::Ui,
     view: &BridgeView,
@@ -1689,7 +1708,7 @@ fn render_center_live_stream(
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button("▶ セッション開始").clicked() {
+                if ui.button("セッション開始").clicked() {
                     bridge.send(GuiAction::StartOrRestartSession {
                         approval_mode: state.draft_approval_mode,
                         dry_run: state.draft_dry_run,
@@ -1697,7 +1716,10 @@ fn render_center_live_stream(
                         model: state.draft_model.clone(),
                     });
                 }
-                if ui.button("← ダッシュボードのプリセットを見る").clicked() {
+                if ui.button("AI 出力スタジオを開く →").clicked() {
+                    state.center_tab = CenterTab::OutputStudio;
+                }
+                if ui.button("← ダッシュボードへ戻る").clicked() {
                     state.center_tab = CenterTab::Dashboard;
                 }
             });
@@ -1729,7 +1751,6 @@ fn render_center_live_stream(
                 );
                 ui.separator();
 
-                // 左ペインを閉じていてもロール絞り込みができるドロップダウン
                 aligned_label(ui, "ロール:", Color32::from_rgb(180, 192, 210));
                 let current_role_label = match state.selected_subtask_id {
                     Some(id) if state.filter_logs_by_subtask => snap
@@ -1878,7 +1899,7 @@ fn render_center_live_stream(
     });
 }
 
-/// ダッシュボード内のプリセット＆直近履歴サマリーカード（親スクロール内で自然な高さで描画）
+/// ダッシュボード内のプリセット＆直近履歴サマリーカード
 fn render_quickstart_and_recent_table(
     ui: &mut egui::Ui,
     view: &BridgeView,
@@ -1890,7 +1911,7 @@ fn render_quickstart_and_recent_table(
         ui.horizontal_wrapped(|ui| {
             aligned_label(
                 ui,
-                "ワンクリック入力プリセット (上部の入力欄へセット):",
+                "ワンクリック入力プリセット:",
                 Color32::from_rgb(200, 212, 230),
             );
             if ui
@@ -1913,6 +1934,16 @@ fn render_quickstart_and_recent_table(
                 state.task_input =
                     "examples/demo_calc に四則演算ライブラリと単体テストを作成し、cargo test --manifest-path examples/demo_calc/Cargo.toml で検証して"
                         .to_string();
+            }
+            if ui
+                .button(
+                    RichText::new("ツリー・グラフ / イラスト生成スタジオ →")
+                        .color(Color32::from_rgb(215, 175, 255)),
+                )
+                .on_hover_text("Mermaid ツリー、SVG イラスト、マンデルブロ画像などの描画キャンバスを開きます")
+                .clicked()
+            {
+                state.center_tab = CenterTab::OutputStudio;
             }
         });
 
@@ -2106,7 +2137,6 @@ fn render_telemetry_bar_panel(
     });
 }
 
-/// ラベル列・バー列・件数列の幅を固定して縦軸を揃えた横棒グラフ
 fn draw_horizontal_bar(ui: &mut egui::Ui, label: &str, ratio: f32, count: usize, color: Color32) {
     let row_h = 22.0_f32;
     let total_w = ui.available_width().max(180.0_f32);
@@ -2171,7 +2201,6 @@ fn draw_horizontal_bar(ui: &mut egui::Ui, label: &str, ratio: f32, count: usize,
     );
 }
 
-/// 補助グリッド線・上限ラベル・縦バー塗り付きのスパークラインチャート
 fn draw_sparkline(
     ui: &mut egui::Ui,
     samples: &VecDeque<f32>,
@@ -2464,6 +2493,13 @@ fn render_center_run_history(
                 accent,
             ) {
                 state.history_detail_tab = HistoryDetailTab::MarkdownLog;
+            }
+            if ui
+                .button("スタジオで図解抽出 →")
+                .on_hover_text("この Run のログに含まれる Mermaid ツリーや SVG イラストを AI 出力スタジオで描画します")
+                .clicked()
+            {
+                state.center_tab = CenterTab::OutputStudio;
             }
             ui.separator();
             ui.checkbox(&mut state.rollback_force, "force");

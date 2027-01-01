@@ -126,7 +126,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "eframe",
+ "image",
  "ollama-agent-rs",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
