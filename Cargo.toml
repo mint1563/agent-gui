@@ -1,6 +1,12 @@
 [package]
 name = "agent-gui"
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
 
 [dependencies]
+anyhow = "1"
+eframe = "0.29"
+ollama-agent-rs = { path = "crates/agent" }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

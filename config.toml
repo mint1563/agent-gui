@@ -1,0 +1,84 @@
+[ollama]
+base_url = "http://127.0.0.1:11434"
+model = "gemma4:e4b"
+timeout_secs = 300
+stream_idle_timeout_secs = 120
+temperature = 0.2
+num_ctx = 8192
+
+[agent]
+# 操作対象とするワークスペース（既存プロジェクトを対象にする場合は "D:/agent" 等へ変更可能）
+workspace_dir = "."
+max_steps = 12
+max_context_messages = 24
+shell_timeout_secs = 300
+approval_policy = "auto_safe"
+auto_apply = true
+auto_fix_retries = 2
+
+[guardrails]
+allowed_commands = [
+    "cargo check",
+    "cargo test",
+    "cargo build",
+    "cargo run",
+    "cargo clippy",
+    "cargo fmt",
+    "cargo bench",
+    "cargo doc",
+    "cargo --version",
+    "rustc --version",
+    "git status",
+    "git diff",
+    "git log",
+    "git branch",
+]
+prompt_commands = [
+    "cargo add",
+    "cargo remove",
+    "cargo update",
+    "cargo clean",
+    "cargo new",
+    "cargo init",
+    "cargo tree",
+    "rustc",
+    "rustfmt",
+    "git add",
+    "git commit",
+    "git switch",
+    "git checkout",
+    "git restore",
+    "git stash",
+    "mkdir",
+    "dir",
+    "ls",
+    "type",
+    "cat",
+]
+denied_commands = [
+    "rm -rf",
+    "del /s",
+    "format",
+    "shutdown",
+    "powershell",
+    "pwsh",
+    "cmd /c",
+    "curl",
+    "wget",
+]
+# Submodule 領域へのアクセス遮断（別プロジェクトの crates/ を編集対象にする場合は除外してください）
+denied_paths = ["crates"]
+protected_paths = ["readme.md", "README.md"]
+mask_env_patterns = ["API_KEY", "SECRET", "TOKEN", "PASSWORD"]
+
+[storage]
+db_path = "./data/agent.sqlite"
+audit_log_path = "./data/audit.jsonl"
+
+[swarm]
+enabled = true
+min_workers = 1
+max_workers = 4
+ollama_concurrency = 2
+worker_max_steps = 8
+max_subtasks_per_goal = 8
